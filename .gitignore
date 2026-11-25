@@ -1,0 +1,19 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js build output
+/.next/
+/out/
+
+# TypeScript incremental cache
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment files
+.env*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
