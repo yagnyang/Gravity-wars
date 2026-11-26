@@ -70,6 +70,8 @@ interface PvPCanvasProps {
   onRoundEnd: (winner: RoundWinner, details: string) => void;
   onRestartRequest: () => void;
   isPaused: boolean;
+  onTimerUpdate?: (secondsLeft: number) => void;
+  roundTimerSeconds?: number;
   // Backward compatibility
   p1Mode?: ControlDevice;
   p2Mode?: ControlDevice;
@@ -105,13 +107,16 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   onRoundEnd,
   onRestartRequest,
   isPaused,
+  onTimerUpdate,
+  roundTimerSeconds = 60,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Dynamic window dimensions for edge-to-edge rendering
-  const [dimensions, setDimensions] = useState<{ width: number; height: number }>({
+  // Dynamic window dimensions + DPR for razor-sharp split-screen rendering
+  const [dimensions, setDimensions] = useState<{ width: number; height: number; dpr: number }>({
     width: typeof window !== "undefined" ? window.innerWidth : 1200,
     height: typeof window !== "undefined" ? window.innerHeight : 700,
+    dpr: typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1,
   });
 
   useEffect(() => {
@@ -119,6 +124,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       setDimensions({
         width: window.innerWidth,
         height: window.innerHeight,
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
       });
     };
     handleResize();
@@ -240,6 +246,11 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   const p2SectorStarsRef = useRef<Array<{ x: number; y: number; r: number; baseAlpha: number; phase: number; speed: number }>>([]);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const roundResolvedRef = useRef<boolean>(false);
+
+  // 60-second round timer
+  const roundTimerRef = useRef<number>(roundTimerSeconds);
+  const roundStartedRef = useRef<boolean>(false);
+  const lastReportedTimerSecRef = useRef<number>(Math.ceil(roundTimerSeconds));
 
   // Update input manager configuration
   useEffect(() => {
@@ -732,22 +743,45 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
         p1ShakeRef.current = p1ShakeRef.current > 0.08 ? p1ShakeRef.current * shakeDecay : 0;
         p2ShakeRef.current = p2ShakeRef.current > 0.08 ? p2ShakeRef.current * shakeDecay : 0;
 
+        // --- 60-SECOND SESSION TIMER ---
+        if (!roundStartedRef.current && (p1.state === "flying" || p2.state === "flying")) {
+          roundStartedRef.current = true;
+        }
+
+        if (roundStartedRef.current && !roundResolvedRef.current && roundTimerRef.current > 0) {
+          roundTimerRef.current = Math.max(0, roundTimerRef.current - dt);
+          const displaySec = Math.ceil(roundTimerRef.current);
+          if (displaySec !== lastReportedTimerSecRef.current) {
+            lastReportedTimerSecRef.current = displaySec;
+            onTimerUpdate?.(displaySec);
+            if (displaySec > 0 && displaySec <= 5) {
+              audio.playCountdownBeep(false);
+            } else if (displaySec === 0) {
+              audio.playCountdownBeep(true);
+            }
+          }
+        }
+
         // --- ROUND ARBITRATION ---
+        const p1CompletedCount = p1Checkpoints.filter((c) => c.completed).length;
+        const p2CompletedCount = p2Checkpoints.filter((c) => c.completed).length;
+
         if (!roundResolvedRef.current) {
           const p1State = p1.state as string;
           const p2State = p2.state as string;
           const p1Failed = p1State === "crashed" || p1State === "out_of_bounds";
           const p2Failed = p2State === "crashed" || p2State === "out_of_bounds";
+          const timeExpired = roundStartedRef.current && roundTimerRef.current <= 0;
 
           if (p1State === "goal_reached" && p2State === "goal_reached") {
             roundResolvedRef.current = true;
             onRoundEnd("draw", "SYNCHRONOUS ORBIT! ROUND DRAW");
           } else if (p1State === "goal_reached") {
             roundResolvedRef.current = true;
-            onRoundEnd("p1", "PLAYER 1 ENTERED TARGET ORBIT FIRST!");
+            onRoundEnd("p1", "PLAYER 1 CLEARED ALL CHECKPOINTS FIRST!");
           } else if (p2State === "goal_reached") {
             roundResolvedRef.current = true;
-            onRoundEnd("p2", "PLAYER 2 ENTERED TARGET ORBIT FIRST!");
+            onRoundEnd("p2", "PLAYER 2 CLEARED ALL CHECKPOINTS FIRST!");
           } else if (singleControllerMode) {
             if (p1Failed) {
               roundResolvedRef.current = true;
@@ -756,26 +790,50 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
                   ? "SIGNAL LOST — OUT OF SECTOR BOUNDS (3.0s EXPIRED)"
                   : (p1.crashReason || "COMET DESTROYED").toUpperCase();
               onRoundEnd("failed", reason);
+            } else if (timeExpired) {
+              roundResolvedRef.current = true;
+              onRoundEnd(
+                "failed",
+                `TIME EXPIRED! CLEARED ${p1CompletedCount}/${p1Checkpoints.length} GATES`
+              );
             }
           } else if (p1Failed && p2Failed) {
             roundResolvedRef.current = true;
-            onRoundEnd("draw", "MUTUAL LOSS! NO VECTOR SURVIVED");
-          } else if (p1Failed) {
+            if (p1CompletedCount > p2CompletedCount) {
+              onRoundEnd(
+                "p1",
+                `BOTH LOST! P1 LEADS ${p1CompletedCount}–${p2CompletedCount} ON CHECKPOINTS`
+              );
+            } else if (p2CompletedCount > p1CompletedCount) {
+              onRoundEnd(
+                "p2",
+                `BOTH LOST! P2 LEADS ${p2CompletedCount}–${p1CompletedCount} ON CHECKPOINTS`
+              );
+            } else {
+              onRoundEnd("draw", "MUTUAL LOSS! TIED ON CHECKPOINTS — DRAW");
+            }
+          } else if (timeExpired) {
             roundResolvedRef.current = true;
-            onRoundEnd(
-              "p2",
-              p1State === "out_of_bounds"
-                ? "PLAYER 1 LOST SIGNAL (OUT OF BOUNDS)! P2 TAKES ROUND"
-                : "PLAYER 1 DESTROYED! P2 TAKES ROUND"
-            );
-          } else if (p2Failed) {
-            roundResolvedRef.current = true;
-            onRoundEnd(
-              "p1",
-              p2State === "out_of_bounds"
-                ? "PLAYER 2 LOST SIGNAL (OUT OF BOUNDS)! P1 TAKES ROUND"
-                : "PLAYER 2 DESTROYED! P1 TAKES ROUND"
-            );
+            if (p1CompletedCount > p2CompletedCount) {
+              onRoundEnd(
+                "p1",
+                `TIME! P1 CLEARED ${p1CompletedCount} GATES VS P2'S ${p2CompletedCount}`
+              );
+            } else if (p2CompletedCount > p1CompletedCount) {
+              onRoundEnd(
+                "p2",
+                `TIME! P2 CLEARED ${p2CompletedCount} GATES VS P1'S ${p1CompletedCount}`
+              );
+            } else if (p1Failed && !p2Failed) {
+              onRoundEnd("p2", "TIME! TIED ON GATES — P2 SURVIVED");
+            } else if (p2Failed && !p1Failed) {
+              onRoundEnd("p1", "TIME! TIED ON GATES — P1 SURVIVED");
+            } else {
+              onRoundEnd(
+                "draw",
+                `TIME! BOTH PILOTS CLEARED ${p1CompletedCount} GATE${p1CompletedCount === 1 ? "" : "S"} — DRAW`
+              );
+            }
           }
         }
 
@@ -783,8 +841,6 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
         const speed1 = Math.round(Math.sqrt(p1.vel.x * p1.vel.x + p1.vel.y * p1.vel.y));
         const speed2 = Math.round(Math.sqrt(p2.vel.x * p2.vel.x + p2.vel.y * p2.vel.y));
 
-        const p1CompletedCount = p1Checkpoints.filter((c) => c.completed).length;
-        const p2CompletedCount = p2Checkpoints.filter((c) => c.completed).length;
         const activeP1Cp = p1Checkpoints.find((c) => !c.completed);
         const activeP2Cp = p2Checkpoints.find((c) => !c.completed);
 
@@ -894,6 +950,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     isPaused,
     dimensions.width,
     dimensions.height,
+    dimensions.dpr,
     p1GamepadIndex,
     p2GamepadIndex,
     singleControllerMode,
@@ -901,6 +958,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     onP2StateChange,
     onRoundEnd,
     onRestartRequest,
+    onTimerUpdate,
   ]);
 
   const emitSparks = (comet: CometEntity, dir: Vector2D, sign: number, color: string) => {
@@ -1181,8 +1239,15 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     const sectorStars = themeColor === "#ffffff" ? p1SectorStarsRef.current : p2SectorStarsRef.current;
     renderSectorPointStars(ctx, sectorStars, bodies, timeMs);
 
-    // 1. Sector Perimeter (Thin Neon Glow on OOB)
-    renderSectorBounds(ctx, bounds, comet.outOfBoundsTimer, comet.maxOutOfBoundsTime, timeMs);
+    // 1. Sector Perimeter (Crisp Player-Tinted Frame, Thin Neon Glow on OOB)
+    renderSectorBounds(
+      ctx,
+      bounds,
+      comet.outOfBoundsTimer,
+      comet.maxOutOfBoundsTime,
+      timeMs,
+      themeColor
+    );
 
     // 2. Ethereal Launch Zone Mist Pad
     renderLaunchZone(ctx, launchZone, comet.state === "aiming", action.positionConfirmed, timeMs);
@@ -1257,15 +1322,26 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     p2Action: any,
     timeMs: number
   ) => {
+    // 0. HiDPI transform reset so all logical coordinates stay 1:1 with CSS pixels
+    const dpr = dimensions.dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     // 1. Pure Pitch-Black Space Backdrop
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, totalW, totalH);
 
-    // Dynamic viewport transform calculation
-    const halfW = totalW / 2;
-    const scale = Math.min(halfW / 600, totalH / 700);
-    const offsetX = (halfW - 600 * scale) / 2;
-    const offsetY = (totalH - 700 * scale) / 2;
+    // Dynamic split-screen viewport transform with safe insets for top HUD, bottom dock, and center divider
+    const halfW = Math.floor(totalW / 2);
+    const rightW = totalW - halfW;
+    const topSafe = totalH < 720 ? 74 : 88;
+    const bottomSafe = totalH < 720 ? 68 : 84;
+    const sideGutter = Math.max(12, Math.min(26, Math.round(halfW * 0.03)));
+    const availW = Math.max(120, halfW - sideGutter * 2);
+    const availH = Math.max(120, totalH - topSafe - bottomSafe);
+
+    const scale = Math.min(availW / 600, availH / 700);
+    const offsetX = sideGutter + (availW - 600 * scale) / 2;
+    const offsetY = topSafe + (availH - 700 * scale) / 2;
 
     const lz1 = arena.launchZone || { minX: 54, maxX: 142, minY: 548, maxY: 636 };
     const lz2 = {
@@ -1314,7 +1390,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     renderSectorView(
       ctx,
       halfW,
-      halfW,
+      rightW,
       totalH,
       halfW + offsetX,
       offsetY,
@@ -1351,23 +1427,23 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     timeMs: number
   ) => {
     ctx.save();
-    const glowGrad = ctx.createLinearGradient(splitX - 6, 0, splitX + 6, 0);
+    const glowGrad = ctx.createLinearGradient(splitX - 10, 0, splitX + 10, 0);
     glowGrad.addColorStop(0, "rgba(168, 85, 247, 0.0)");
-    glowGrad.addColorStop(0.5, "rgba(168, 85, 247, 0.14)");
+    glowGrad.addColorStop(0.5, "rgba(168, 85, 247, 0.22)");
     glowGrad.addColorStop(1, "rgba(168, 85, 247, 0.0)");
     ctx.fillStyle = glowGrad;
-    ctx.fillRect(splitX - 6, 0, 12, height);
+    ctx.fillRect(splitX - 10, 0, 20, height);
 
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-    ctx.lineWidth = 0.85;
+    ctx.strokeStyle = "rgba(192, 132, 252, 0.34)";
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(splitX, 0);
-    ctx.lineTo(splitX, height);
+    ctx.moveTo(splitX + 0.5, 0);
+    ctx.lineTo(splitX + 0.5, height);
     ctx.stroke();
 
     const pulseY = (timeMs * 0.055) % height;
-    drawSoftSmudge(ctx, splitX, pulseY, 9, "192, 132, 252", 0.35);
-    drawSoftSmudge(ctx, splitX, pulseY, 2.5, "255, 255, 255", 0.85);
+    drawSoftSmudge(ctx, splitX, pulseY, 9, "192, 132, 252", 0.4);
+    drawSoftSmudge(ctx, splitX, pulseY, 2.5, "255, 255, 255", 0.9);
     ctx.restore();
   };
 
@@ -2236,17 +2312,19 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     }
   };
 
-  // --- SECTOR CONTAINMENT PERIMETER (THIN NEON GLOWING BORDER ON OOB) ---
+  // --- SECTOR CONTAINMENT PERIMETER (CRISP PLAYER-TINTED FRAME, NEON GLOW ON OOB) ---
   const renderSectorBounds = (
     ctx: CanvasRenderingContext2D,
     bounds: { minX: number; maxX: number; minY: number; maxY: number },
     oobTimer: number,
     maxOobTime: number,
-    timeMs: number
+    timeMs: number,
+    themeColor: string = "#ffffff"
   ) => {
     const w = bounds.maxX - bounds.minX;
     const h = bounds.maxY - bounds.minY;
     const isOob = oobTimer > 0;
+    const isWhite = themeColor === "#ffffff";
     const remaining = Math.max(0, maxOobTime - oobTimer);
     const urgency = isOob ? Math.min(1, oobTimer / Math.max(0.1, maxOobTime)) : 0;
     const pulse = isOob ? 0.65 + 0.35 * Math.sin(timeMs * (0.014 + urgency * 0.014)) : 1;
@@ -2273,14 +2351,18 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       ctx.strokeRect(bounds.minX + 1, bounds.minY + 1, w - 2, h - 2);
       ctx.shadowBlur = 0;
     } else {
-      // Minimal whisper-thin containment hairline
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
-      ctx.lineWidth = 0.75;
+      // Subtle player-tinted containment perimeter so left & right arenas stay clearly framed
+      ctx.strokeStyle = isWhite
+        ? "rgba(255, 255, 255, 0.13)"
+        : "rgba(192, 132, 252, 0.18)";
+      ctx.lineWidth = 0.9;
       ctx.strokeRect(bounds.minX + 1, bounds.minY + 1, w - 2, h - 2);
 
-      const tick = 10;
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.20)";
-      ctx.lineWidth = 0.9;
+      const tick = 12;
+      ctx.strokeStyle = isWhite
+        ? "rgba(255, 255, 255, 0.38)"
+        : "rgba(192, 132, 252, 0.48)";
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(bounds.minX + 2, bounds.minY + tick);
       ctx.lineTo(bounds.minX + 2, bounds.minY + 2);
@@ -2976,8 +3058,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-black select-none pointer-events-none">
       <canvas
         ref={canvasRef}
-        width={dimensions.width}
-        height={dimensions.height}
+        width={Math.round(dimensions.width * dimensions.dpr)}
+        height={Math.round(dimensions.height * dimensions.dpr)}
         className="w-full h-full block select-none pointer-events-none"
       />
     </div>

@@ -31,6 +31,9 @@ interface PreDuelBriefingModalProps {
   arena: PvPArena;
   roundNumber: number;
   targetScore: number;
+  arenaNumber?: number;
+  totalArenas?: number;
+  isRandomArena?: boolean;
   singleControllerMode?: boolean;
   p1GamepadIndex?: number;
   p2GamepadIndex?: number | null;
@@ -43,6 +46,9 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
   arena,
   roundNumber,
   targetScore,
+  arenaNumber = 1,
+  totalArenas = 10,
+  isRandomArena = false,
   singleControllerMode = true,
   p1GamepadIndex = 0,
   p2GamepadIndex = null,
@@ -289,34 +295,32 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-semibold text-zinc-200 tracking-wider uppercase flex items-center gap-1.5">
                   <Compass className="w-3.5 h-3.5 text-purple-300" />
-                  <span>ARENA TOPOLOGY & SENSORS</span>
+                  <span>ARENA BRIEFING &amp; SENSORS</span>
                 </span>
-                <span className="text-[10px] font-mono text-zinc-400">
-                  SEED #{arena.seed}
+                <span className="text-[10px] font-mono text-purple-300 font-semibold">
+                  {isRandomArena ? `RANDOM #${arena.seed}` : `ARENA ${arenaNumber} / ${totalArenas}`}
                 </span>
               </div>
 
               {/* Arena Identity Card */}
-              <div className="p-3.5 rounded-xl bg-black/75 border border-purple-500/20 mb-3 space-y-2">
+              <div className="p-3.5 rounded-xl bg-black/75 border border-purple-500/20 mb-3 space-y-2.5">
                 <div className="text-xs font-semibold text-white tracking-wide flex items-center justify-between gap-2">
                   <span>{arena.name}</span>
-                  <span className="text-[10px] text-purple-200 uppercase font-mono px-2 py-0.5 rounded bg-purple-500/15 border border-purple-400/30">
-                    {arena.topology.replace("_", " ")}
+                  <span
+                    className={`text-[10px] uppercase font-mono px-2 py-0.5 rounded border ${
+                      arena.difficulty === "EXTREME"
+                        ? "bg-red-500/15 border-red-400/35 text-red-200"
+                        : arena.difficulty === "TACTICAL"
+                        ? "bg-purple-500/15 border-purple-400/30 text-purple-200"
+                        : "bg-white/[0.06] border-white/15 text-zinc-200"
+                    }`}
+                  >
+                    {arena.difficulty}
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {arena.modules.map((mod, idx) => (
-                    <span
-                      key={`${mod}-${idx}`}
-                      className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/10 text-zinc-200"
-                    >
-                      {mod.replace("_", " ")}
-                    </span>
-                  ))}
+                <div className="p-2.5 rounded-lg bg-purple-500/10 border border-purple-400/20 text-[11px] text-purple-100 leading-relaxed italic">
+                  &ldquo;{arena.description}&rdquo;
                 </div>
-                <p className="text-[11px] text-zinc-400 leading-relaxed">
-                  {arena.description}
-                </p>
               </div>
 
               {/* Detected Gravitational Features */}
@@ -475,9 +479,15 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
                   </span>
                 </div>
                 <div className="flex items-start gap-2 text-xs text-zinc-300">
+                  <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-white">60-Second Session Clock:</strong> Starts on first launch. Clear all 3 gates first — or lead on checkpoints when time expires.
+                  </span>
+                </div>
+                <div className="flex items-start gap-2 text-xs text-zinc-300">
                   <CheckCircle2 className="w-3.5 h-3.5 text-purple-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-white">Sector Bounds (3s Rule):</strong> Leaving your visible sector triggers a thin neon border &amp; 3.0s timer — return inside or lose the round!
+                    <strong className="text-white">Sector Bounds (3s Rule):</strong> Leaving your visible sector triggers a thin neon border &amp; 3.0s timer — return inside or lose your comet!
                   </span>
                 </div>
               </div>

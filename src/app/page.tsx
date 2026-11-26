@@ -1,19 +1,31 @@
 "use client";
 
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useState, useCallback } from "react";
 import { PvPCanvas, PvPScore, RoundWinner, PlayerTelemetryData } from "@/components/PvPCanvas";
 import { PvPHUD } from "@/components/PvPHUD";
 import { ControlsSetupModal } from "@/components/ControlsSetupModal";
 import { PreDuelBriefingModal } from "@/components/PreDuelBriefingModal";
+import { PvPSessionResultModal } from "@/components/PvPSessionResultModal";
 import { TutorialModal } from "@/components/TutorialModal";
-import { generateRandomPvPArena } from "@/game/pvp/arenaGenerator";
+import { generateRandomPvPArena, PvPArena } from "@/game/pvp/arenaGenerator";
+import { PVP_ARENAS, TOTAL_ARENAS } from "@/game/pvp/pvpArenaCatalogue";
+
+// Update this single URL to point the post-match QR code to your Linktree page
+const LINKTREE_URL = "https://linktr.ee/YOUR_HANDLE";
+const ROUND_TIMER_SECONDS = 60;
 
 export default function Home() {
-  const [seed, setSeed] = useState<number>(() => Math.floor(Math.random() * 1000000));
+  const [arenaIndex, setArenaIndex] = useState<number>(0);
+  const [sessionStartArenaIndex, setSessionStartArenaIndex] = useState<number>(0);
+  const [usingRandomArena, setUsingRandomArena] = useState<boolean>(false);
+  const [randomArena, setRandomArena] = useState<PvPArena | null>(null);
   const [recentSignatures, setRecentSignatures] = useState<string[]>([]);
+
   const [arenaKey, setArenaKey] = useState<number>(0);
   const [roundNumber, setRoundNumber] = useState<number>(1);
   const [score, setScore] = useState<PvPScore>({ p1: 0, p2: 0 });
+  const [roundHistory, setRoundHistory] = useState<RoundWinner[]>([]);
+  const [secondsLeft, setSecondsLeft] = useState<number>(ROUND_TIMER_SECONDS);
   const targetScore = 3;
 
   // Pure Controller Assignment State
@@ -46,27 +58,18 @@ export default function Home() {
   const [roundWinner, setRoundWinner] = useState<RoundWinner>(null);
   const [roundMessage, setRoundMessage] = useState<string>("");
 
-  // Procedural physics-verified combinatorial arena (excluding recent combo signatures & topologies)
-  const arena = useMemo(
-    () => generateRandomPvPArena(seed, recentSignatures),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [seed]
-  );
+  const arena: PvPArena =
+    usingRandomArena && randomArena
+      ? randomArena
+      : PVP_ARENAS[arenaIndex % TOTAL_ARENAS];
 
-  const advanceToFreshSeed = useCallback(() => {
-    setRecentSignatures((prev) => [...prev.slice(-13), arena.comboSignature]);
-    setSeed((prevSeed) => {
-      let next = Math.floor(Math.random() * 1000000);
-      if (next === prevSeed) next = (next + 7919) % 1000000;
-      return next;
-    });
-    setArenaKey((k) => k + 1);
-  }, [arena.comboSignature]);
+  const isMatchOver = score.p1 >= targetScore || score.p2 >= targetScore;
 
   const handleRoundEnd = useCallback(
     (winner: RoundWinner, details: string) => {
       setRoundWinner(winner);
       setRoundMessage(details);
+      setRoundHistory((prev) => [...prev, winner]);
 
       if (winner === "p1") {
         setScore((s) => ({ ...s, p1: s.p1 + 1 }));
@@ -80,29 +83,63 @@ export default function Home() {
   const handleRetrySameArena = useCallback(() => {
     setRoundWinner(null);
     setRoundMessage("");
+    setSecondsLeft(ROUND_TIMER_SECONDS);
     setArenaKey((k) => k + 1);
   }, []);
 
   const handleNextRound = useCallback(() => {
     setRoundWinner(null);
     setRoundMessage("");
-    advanceToFreshSeed();
+    setUsingRandomArena(false);
+    setSecondsLeft(ROUND_TIMER_SECONDS);
+    setArenaIndex((i) => (i + 1) % TOTAL_ARENAS);
     setRoundNumber((r) => r + 1);
-  }, [advanceToFreshSeed]);
+    setArenaKey((k) => k + 1);
+  }, []);
 
   const handleRerollSeed = useCallback(() => {
     setRoundWinner(null);
     setRoundMessage("");
-    advanceToFreshSeed();
-  }, [advanceToFreshSeed]);
+    setSecondsLeft(ROUND_TIMER_SECONDS);
+    const nextSeed = Math.floor(Math.random() * 1_000_000);
+    const generated = generateRandomPvPArena(nextSeed, recentSignatures);
+    setRecentSignatures((prev) => [...prev.slice(-13), generated.comboSignature]);
+    setRandomArena(generated);
+    setUsingRandomArena(true);
+    setArenaKey((k) => k + 1);
+  }, [recentSignatures]);
 
-  const handleResetMatch = useCallback(() => {
+  const handlePlayAgain = useCallback(() => {
     setScore({ p1: 0, p2: 0 });
+    setRoundHistory([]);
     setRoundNumber(1);
     setRoundWinner(null);
     setRoundMessage("");
-    advanceToFreshSeed();
-  }, [advanceToFreshSeed]);
+    setUsingRandomArena(false);
+    setSecondsLeft(ROUND_TIMER_SECONDS);
+    setArenaIndex(sessionStartArenaIndex % TOTAL_ARENAS);
+    setArenaKey((k) => k + 1);
+    setInPreDuelBriefing(true);
+  }, [sessionStartArenaIndex]);
+
+  const handleNextSession = useCallback(() => {
+    const nextStart = (arenaIndex + 1) % TOTAL_ARENAS;
+    setScore({ p1: 0, p2: 0 });
+    setRoundHistory([]);
+    setRoundNumber(1);
+    setRoundWinner(null);
+    setRoundMessage("");
+    setUsingRandomArena(false);
+    setSecondsLeft(ROUND_TIMER_SECONDS);
+    setSessionStartArenaIndex(nextStart);
+    setArenaIndex(nextStart);
+    setArenaKey((k) => k + 1);
+    setInPreDuelBriefing(true);
+  }, [arenaIndex]);
+
+  const handleResetMatch = useCallback(() => {
+    handleNextSession();
+  }, [handleNextSession]);
 
   const handleAssignControllers = useCallback(
     (p1Idx: number, p2Idx: number | null, singleMode: boolean) => {
@@ -125,8 +162,10 @@ export default function Home() {
         onP1StateChange={setP1Telemetry}
         onP2StateChange={setP2Telemetry}
         onRoundEnd={handleRoundEnd}
-        onRestartRequest={roundWinner ? handleNextRound : handleRerollSeed}
-        isPaused={inSetup || isTutorialOpen || inPreDuelBriefing}
+        onRestartRequest={isMatchOver ? handleNextSession : roundWinner ? handleNextRound : handleRetrySameArena}
+        onTimerUpdate={setSecondsLeft}
+        roundTimerSeconds={ROUND_TIMER_SECONDS}
+        isPaused={inSetup || isTutorialOpen || inPreDuelBriefing || isMatchOver}
       />
 
       {/* Minimalist Edge-to-Edge HUD */}
@@ -134,6 +173,10 @@ export default function Home() {
         score={score}
         roundNumber={roundNumber}
         targetScore={targetScore}
+        secondsLeft={secondsLeft}
+        arenaNumber={(arenaIndex % TOTAL_ARENAS) + 1}
+        totalArenas={TOTAL_ARENAS}
+        isRandomArena={usingRandomArena}
         p1={p1Telemetry}
         p2={p2Telemetry}
         singleControllerMode={singleControllerMode}
@@ -170,16 +213,41 @@ export default function Home() {
 
       {/* Pre-Duel Recon & Fair Matchup Briefing Modal */}
       <PreDuelBriefingModal
-        isOpen={inPreDuelBriefing && !inSetup}
+        isOpen={inPreDuelBriefing && !inSetup && !isMatchOver}
         arena={arena}
         roundNumber={roundNumber}
         targetScore={targetScore}
+        arenaNumber={(arenaIndex % TOTAL_ARENAS) + 1}
+        totalArenas={TOTAL_ARENAS}
+        isRandomArena={usingRandomArena}
         singleControllerMode={singleControllerMode}
         p1GamepadIndex={p1GamepadIndex}
         p2GamepadIndex={p2GamepadIndex}
         onLaunchMatch={() => setInPreDuelBriefing(false)}
         onBackToSetup={() => {
           setInPreDuelBriefing(false);
+          setInSetup(true);
+        }}
+      />
+
+      {/* Post-Match Session Result Modal with Linktree QR Code */}
+      <PvPSessionResultModal
+        isOpen={isMatchOver && !inSetup}
+        score={score}
+        targetScore={targetScore}
+        roundHistory={roundHistory}
+        singleControllerMode={singleControllerMode}
+        linktreeUrl={LINKTREE_URL}
+        onPlayAgain={handlePlayAgain}
+        onNextSession={handleNextSession}
+        onBackToSetup={() => {
+          setScore({ p1: 0, p2: 0 });
+          setRoundHistory([]);
+          setRoundNumber(1);
+          setRoundWinner(null);
+          setRoundMessage("");
+          setSecondsLeft(ROUND_TIMER_SECONDS);
+          setArenaKey((k) => k + 1);
           setInSetup(true);
         }}
       />
