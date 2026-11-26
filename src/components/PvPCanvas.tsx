@@ -236,8 +236,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   const animFrameRef = useRef<number | null>(null);
   const lastTimeRef = useRef<number>(performance.now());
   const hygStarsRef = useRef<ProjectedHygStar[]>([]);
-  const cosmicDustRef = useRef<CosmicDustItem[]>([]);
-  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const p1SectorStarsRef = useRef<Array<{ x: number; y: number; r: number; baseAlpha: number; phase: number; speed: number }>>([]);
+  const p2SectorStarsRef = useRef<Array<{ x: number; y: number; r: number; baseAlpha: number; phase: number; speed: number }>>([]);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const roundResolvedRef = useRef<boolean>(false);
 
@@ -268,72 +268,33 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     list.forEach((src) => getImage(src));
   }, []);
 
-  // Initialize Offscreen Deep-Space Nebula Backdrop, Real HYG Starfield & Cosmic Dust
+  // Initialize Pitch-Black Sector Point-Size Starfields (for Dimming/Brightening & Black Hole Lensing)
   useEffect(() => {
-    const w = Math.max(1, dimensions.width);
-    const h = Math.max(1, dimensions.height);
+    const hashSeed = (i: number, salt: number) => {
+      let n = Math.imul(i, 374761393) + Math.imul(salt, 668265263) + Math.imul(arena.seed, 1442695041);
+      n = (n ^ (n >>> 13)) >>> 0;
+      n = Math.imul(n, 1274126177) >>> 0;
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
 
-    // Build offscreen photorealistic obsidian-violet deep-space backdrop once per resize
-    if (typeof document !== "undefined") {
-      const off = document.createElement("canvas");
-      off.width = w;
-      off.height = h;
-      const octx = off.getContext("2d");
-      if (octx) {
-        octx.fillStyle = "#020105";
-        octx.fillRect(0, 0, w, h);
-
-        // 14 asymmetric layered interstellar dust & obsidian-violet nebula smudges
-        const clouds = [
-          { rx: 0.18, ry: 0.24, rad: 0.42, col: "88, 28, 135", a: 0.065 },
-          { rx: 0.34, ry: 0.68, rad: 0.38, col: "38, 32, 48", a: 0.075 },
-          { rx: 0.72, ry: 0.28, rad: 0.44, col: "126, 34, 206", a: 0.055 },
-          { rx: 0.84, ry: 0.74, rad: 0.40, col: "88, 28, 135", a: 0.06 },
-          { rx: 0.50, ry: 0.48, rad: 0.52, col: "30, 22, 42", a: 0.08 },
-          { rx: 0.12, ry: 0.82, rad: 0.32, col: "107, 33, 168", a: 0.045 },
-          { rx: 0.62, ry: 0.12, rad: 0.30, col: "45, 38, 56", a: 0.055 },
-          { rx: 0.42, ry: 0.20, rad: 0.28, col: "126, 34, 206", a: 0.038 },
-          { rx: 0.26, ry: 0.44, rad: 0.24, col: "76, 29, 149", a: 0.045 },
-          { rx: 0.76, ry: 0.52, rad: 0.28, col: "76, 29, 149", a: 0.045 },
-          { rx: 0.90, ry: 0.18, rad: 0.26, col: "38, 32, 48", a: 0.06 },
-          { rx: 0.08, ry: 0.50, rad: 0.26, col: "42, 34, 54", a: 0.055 },
-          { rx: 0.56, ry: 0.86, rad: 0.34, col: "88, 28, 135", a: 0.05 },
-          { rx: 0.32, ry: 0.88, rad: 0.26, col: "126, 34, 206", a: 0.032 },
-        ];
-        const maxDim = Math.max(w, h);
-        for (const c of clouds) {
-          const cx = w * c.rx;
-          const cy = h * c.ry;
-          const rr = maxDim * c.rad;
-          const g = octx.createRadialGradient(cx, cy, 0, cx, cy, rr);
-          g.addColorStop(0, `rgba(${c.col}, ${c.a})`);
-          g.addColorStop(0.45, `rgba(${c.col}, ${c.a * 0.42})`);
-          g.addColorStop(1, `rgba(${c.col}, 0)`);
-          octx.fillStyle = g;
-          octx.beginPath();
-          octx.arc(cx, cy, rr, 0, Math.PI * 2);
-          octx.fill();
-        }
-      }
-      bgCanvasRef.current = off;
-    }
-
-    // Generate real stars from the HYG Star Catalog (Hipparcos, Yale Bright Star, Gliese)
-    hygStarsRef.current = generateHygStarfield(w, h);
-
-    const dust: CosmicDustItem[] = [];
-    for (let i = 0; i < 35; i++) {
-      dust.push({
-        x: Math.random() * w,
-        y: Math.random() * h,
-        vx: (Math.random() - 0.5) * 4,
-        vy: (Math.random() - 0.5) * 4,
-        size: Math.random() * 1.4 + 0.4,
-        alpha: Math.random() * 0.2 + 0.05,
+    const p1Stars: Array<{ x: number; y: number; r: number; baseAlpha: number; phase: number; speed: number }> = [];
+    for (let i = 0; i < 420; i++) {
+      p1Stars.push({
+        x: -180 + hashSeed(i, 11) * 960,
+        y: -100 + hashSeed(i, 23) * 900,
+        r: 0.55 + Math.pow(hashSeed(i, 37), 2.1) * 1.05,
+        baseAlpha: 0.25 + hashSeed(i, 51) * 0.72,
+        phase: hashSeed(i, 67) * Math.PI * 2,
+        speed: 0.0012 + hashSeed(i, 83) * 0.0032,
       });
     }
-    cosmicDustRef.current = dust;
-  }, [dimensions.width, dimensions.height]);
+    p1SectorStarsRef.current = p1Stars;
+    p2SectorStarsRef.current = p1Stars.map((s) => ({ ...s, x: s.x + 600 }));
+    hygStarsRef.current = generateHygStarfield(
+      Math.max(1, dimensions.width),
+      Math.max(1, dimensions.height)
+    );
+  }, [dimensions.width, dimensions.height, arena.seed]);
 
   // Main Simulation & Render Loop
   useEffect(() => {
@@ -884,16 +845,6 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           fuelFlash: currentTime < p2FuelFlashUntilRef.current,
         });
 
-        // Dust drift
-        for (const d of cosmicDustRef.current) {
-          d.x += d.vx * dt;
-          d.y += d.vy * dt;
-          if (d.x < 0) d.x = dimensions.width;
-          if (d.x > dimensions.width) d.x = 0;
-          if (d.y < 0) d.y = dimensions.height;
-          if (d.y > dimensions.height) d.y = 0;
-        }
-
         updateSparks(p1, dt);
         updateSparks(p2, dt);
         updateNotices(p1Notices, dt);
@@ -1080,6 +1031,100 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     ctx.fill();
   };
 
+  // --- PITCH-BLACK POINT-SIZE STARFIELD WITH REAL BLACK HOLE GRAVITATIONAL LENSING ---
+  const renderSectorPointStars = (
+    ctx: CanvasRenderingContext2D,
+    stars: Array<{ x: number; y: number; r: number; baseAlpha: number; phase: number; speed: number }>,
+    bodies: CelestialBody[],
+    timeMs: number
+  ) => {
+    const blackHoles = bodies.filter((b) => b.type === "black_hole");
+    ctx.save();
+
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
+      const dimBright = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(timeMs * s.speed + s.phase));
+      const alpha = Math.max(0.05, Math.min(1, s.baseAlpha * dimBright));
+
+      let drawX = s.x;
+      let drawY = s.y;
+      let lensedStrength = 0;
+      let lensAngle = 0;
+      let lensRadius = 0;
+      let bhX = 0;
+      let bhY = 0;
+      let swallowed = false;
+
+      for (let b = 0; b < blackHoles.length; b++) {
+        const bh = blackHoles[b];
+        const dx = drawX - bh.pos.x;
+        const dy = drawY - bh.pos.y;
+        const dist = Math.hypot(dx, dy);
+        const rs = bh.radius;
+        const lensRange = rs * 5.2;
+
+        if (dist < lensRange) {
+          if (dist < rs * 0.42) {
+            swallowed = true;
+            break;
+          }
+          const einsteinR = rs * 1.48;
+          const falloff = 1 - dist / lensRange;
+          const smoothFalloff = falloff * falloff * (3 - 2 * falloff);
+          const lensedDist = (dist + Math.sqrt(dist * dist + 4 * einsteinR * einsteinR)) * 0.5;
+          const blendedDist = dist + (lensedDist - dist) * smoothFalloff;
+          const safeDist = Math.max(rs * 1.06, blendedDist);
+
+          const ang = Math.atan2(dy, dx);
+          drawX = bh.pos.x + Math.cos(ang) * safeDist;
+          drawY = bh.pos.y + Math.sin(ang) * safeDist;
+
+          if (smoothFalloff > lensedStrength) {
+            lensedStrength = smoothFalloff;
+            lensAngle = ang;
+            lensRadius = safeDist;
+            bhX = bh.pos.x;
+            bhY = bh.pos.y;
+          }
+        }
+      }
+
+      if (swallowed) continue;
+
+      if (lensedStrength > 0.22 && lensRadius > 2) {
+        const arcHalf = Math.min(0.55, lensedStrength * 0.42);
+        const magBoost = Math.min(1, alpha * (1 + lensedStrength * 0.7));
+        ctx.strokeStyle = `rgba(255, 255, 255, ${magBoost})`;
+        ctx.lineWidth = s.r * (1.15 + lensedStrength * 0.65);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(bhX, bhY, lensRadius, lensAngle - arcHalf, lensAngle + arcHalf);
+        ctx.stroke();
+
+        if (lensedStrength > 0.48) {
+          ctx.strokeStyle = `rgba(233, 213, 255, ${magBoost * 0.45})`;
+          ctx.lineWidth = s.r * 0.95;
+          ctx.beginPath();
+          ctx.arc(
+            bhX,
+            bhY,
+            lensRadius * 0.68,
+            lensAngle + Math.PI - arcHalf * 0.65,
+            lensAngle + Math.PI + arcHalf * 0.65
+          );
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(drawX, drawY, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  };
+
   // --- SECTOR VIEWPORT HELPER (SHARED P1 / P2 RENDER PIPELINE) ---
   const renderSectorView = (
     ctx: CanvasRenderingContext2D,
@@ -1132,21 +1177,24 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     ctx.scale(scale, scale);
     ctx.translate(sectorOffsetX, 0);
 
+    // 0. Pitch-Black Space Point-Size Stars (Dimming & Brightening + Gravitational Bending Around Black Holes)
+    const sectorStars = themeColor === "#ffffff" ? p1SectorStarsRef.current : p2SectorStarsRef.current;
+    renderSectorPointStars(ctx, sectorStars, bodies, timeMs);
+
     // 1. Sector Perimeter (Thin Neon Glow on OOB)
     renderSectorBounds(ctx, bounds, comet.outOfBoundsTimer, comet.maxOutOfBoundsTime, timeMs);
 
     // 2. Ethereal Launch Zone Mist Pad
     renderLaunchZone(ctx, launchZone, comet.state === "aiming", action.positionConfirmed, timeMs);
 
-    // 3. Real-Space Celestial Bodies
+    // 3. Real-Space Celestial Bodies (Original /assets/planets/ Textures + Lensing Black Holes)
     renderBodiesList(ctx, bodies, timeMs);
 
     // 4. Lensing / Penrose / Wormhole Volumetric Pulses
     renderWarpPulses(ctx, pulses);
 
-    // 5. Fuel Nebula Pockets & Sequential Gates
+    // 5. Fuel Nebula Pockets
     renderFuelCheckpointsList(ctx, fuelCheckpoints, timeMs);
-    renderCheckpointsList(ctx, checkpoints, themeColor, timeMs);
 
     // 6. Opponent Ghost Orb Smudge (Soft Volumetric Ghost, No Cartoon Circle)
     if (ghostComet.state === "flying") {
@@ -1174,7 +1222,10 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       timeMs
     );
 
-    // 8. Comet Smudge Tail, Sparks, Nucleus (+ Hull Stress Shimmer), Aim Plume, Notices & Minimal OOB Timer
+    // 8. Clean Checkpoint Location Markers (Rendered ABOVE bodies & trajectories, zero circles over them!)
+    renderCheckpointsList(ctx, checkpoints, themeColor, timeMs);
+
+    // 9. Comet Smudge Tail, Sparks, Nucleus (+ Hull Stress Shimmer), Aim Plume, Notices & Minimal OOB Timer
     renderCometTail(ctx, comet, themeColor);
     renderSparksList(ctx, comet.sparks);
     renderWhitishGreyComet(ctx, comet, bodies, timeMs, themeColor, action, hullStress);
@@ -1206,46 +1257,9 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     p2Action: any,
     timeMs: number
   ) => {
-    // 1. Cached Photorealistic Obsidian-Violet Deep Space Backdrop
-    if (bgCanvasRef.current && bgCanvasRef.current.width === totalW && bgCanvasRef.current.height === totalH) {
-      ctx.drawImage(bgCanvasRef.current, 0, 0, totalW, totalH);
-    } else {
-      ctx.fillStyle = "#020105";
-      ctx.fillRect(0, 0, totalW, totalH);
-    }
-
-    // Subtle cosmic dust motes (soft stardust points)
-    for (const d of cosmicDustRef.current) {
-      ctx.fillStyle = `rgba(233, 213, 255, ${d.alpha * 0.28})`;
-      ctx.beginPath();
-      ctx.arc(d.x, d.y, Math.min(1.0, d.size * 0.55), 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 2. Authentic HYG Starfield with Sub-Pixel Optical PSF (Zero Diffraction Spikes, Zero Blue Cast)
-    for (const s of hygStarsRef.current) {
-      if (s.mag < -2.0 || s.name === "Sol") continue;
-      const twinkle = s.baseAlpha * (0.65 + 0.35 * Math.sin(timeMs * s.twinkleSpeed + s.phase));
-
-      if (s.mag <= 1.2) {
-        // Ultra-subtle Gaussian PSF halo smudge on 1st-magnitude stars only
-        const haloG = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, 3.6);
-        haloG.addColorStop(0, s.haloColor.replace(/[\d\.]+\)$/, `${twinkle * 0.38})`));
-        haloG.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = haloG;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, 3.6, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = s.baseColor.replace(/[\d\.]+\)$/, `${twinkle})`);
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, 0.95, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = s.baseColor.replace(/[\d\.]+\)$/, `${twinkle})`);
-        ctx.fillRect(Math.round(s.x), Math.round(s.y), 1.0, 1.0);
-      }
-    }
+    // 1. Pure Pitch-Black Space Backdrop
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, totalW, totalH);
 
     // Dynamic viewport transform calculation
     const halfW = totalW / 2;
@@ -1502,208 +1516,99 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
         ctx.restore();
       }
 
-      // === SPECIAL RENDERER A: PHOTOREALISTIC KERR / WORMHOLE BLACK HOLE (GARGANTUA STYLE) ===
+      // === SPECIAL RENDERER A: PURE BLACK HOLE WITH ACTUAL GRAVITATIONAL BENDING VISUAL ===
       if (b.type === "black_hole") {
         ctx.save();
-        const ergoR = b.ergosphereRadius ?? b.radius * 3.6;
+        const ergoR = b.ergosphereRadius ?? b.radius * 3.5;
         const spinDir = b.spinDirection ?? 1;
-        const tilt = b.accretionTilt ?? -0.28;
-        const dopplerSign = spinDir > 0 ? -1 : 1; // Approaching plasma side is Doppler-boosted brighter
+        const isWormhole = !!b.linkedBodyId;
 
-        // A1. Outer Ergosphere Volumetric Gravitational Lensing Haze
-        const ergoGrad = ctx.createRadialGradient(
-          b.pos.x,
-          b.pos.y,
-          b.radius * 0.9,
-          b.pos.x,
-          b.pos.y,
-          ergoR
-        );
-        ergoGrad.addColorStop(0, "rgba(255, 240, 200, 0.30)");
-        ergoGrad.addColorStop(0.24, "rgba(245, 158, 11, 0.14)");
-        ergoGrad.addColorStop(0.55, "rgba(139, 92, 246, 0.09)");
-        ergoGrad.addColorStop(0.84, "rgba(88, 28, 135, 0.03)");
-        ergoGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = ergoGrad;
+        // A1. Subtle Gravitational Well & Spacetime Curvature Gradient (No loud orange disk)
+        const lensOuter = isWormhole ? b.radius * 2.6 : ergoR;
+        const wellGrad = ctx.createRadialGradient(b.pos.x, b.pos.y, b.radius * 0.9, b.pos.x, b.pos.y, lensOuter);
+        wellGrad.addColorStop(0, "rgba(0, 0, 0, 1)");
+        wellGrad.addColorStop(0.26, isWormhole ? "rgba(192, 132, 252, 0.16)" : "rgba(226, 232, 240, 0.08)");
+        wellGrad.addColorStop(0.62, isWormhole ? "rgba(147, 51, 234, 0.06)" : "rgba(168, 85, 247, 0.04)");
+        wellGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = wellGrad;
         ctx.beginPath();
-        ctx.arc(b.pos.x, b.pos.y, ergoR, 0, Math.PI * 2);
+        ctx.arc(b.pos.x, b.pos.y, lensOuter, 0, Math.PI * 2);
         ctx.fill();
 
-        // A2. Subtle Orbiting Ergosphere Dust Smudges (Communicates Penrose Spin Direction)
-        const dustPlumes = 6;
-        const baseSpin = timeMs * 0.0014 * spinDir;
-        for (let p = 0; p < dustPlumes; p++) {
-          const headAng = baseSpin + (p / dustPlumes) * Math.PI * 2;
-          const orbR = b.radius * (2.15 + (p % 2) * 0.52);
-          for (let seg = 0; seg < 4; seg++) {
-            const ang = headAng - spinDir * seg * 0.13;
-            const dx = b.pos.x + Math.cos(ang) * orbR;
-            const dy = b.pos.y + Math.sin(ang) * orbR;
-            const fade = 1 - seg * 0.24;
-            const rgb = seg === 0 ? "233, 213, 255" : "168, 85, 247";
-            drawSoftSmudge(ctx, dx, dy, 4.8 - seg * 0.7, rgb, 0.2 * fade);
+        // A2. Curved Gravitational Light-Bending Smudge Arcs Wrapping Around the Horizon
+        const arcCount = isWormhole ? 5 : 8;
+        const baseSpin = timeMs * 0.00055 * spinDir;
+        for (let i = 0; i < arcCount; i++) {
+          const ringFrac = 0.12 + (i / arcCount) * 0.92;
+          const arcR = b.radius * (1.12 + ringFrac * (isWormhole ? 0.85 : 1.32));
+          const startAng = baseSpin * (1.7 - ringFrac * 0.6) + i * 1.37;
+          const span = 0.55 + (i % 3) * 0.3;
+          const alpha = (1 - ringFrac * 0.65) * (isWormhole ? 0.34 : 0.26);
+          const steps = 10;
+          for (let s = 0; s <= steps; s++) {
+            const f = s / steps;
+            const bell = Math.sin(f * Math.PI);
+            const ang = startAng + f * span;
+            const sx = b.pos.x + Math.cos(ang) * arcR;
+            const sy = b.pos.y + Math.sin(ang) * arcR;
+            const smudgeR = 3.0 + (1 - ringFrac) * 2.2;
+            const rgb = isWormhole
+              ? i % 2 === 0
+                ? "192, 132, 252"
+                : "255, 255, 255"
+              : i % 3 === 0
+              ? "226, 232, 240"
+              : "192, 132, 252";
+            drawSoftSmudge(ctx, sx, sy, smudgeR, rgb, alpha * bell);
           }
         }
 
-        // A3. Relativistic Einstein-Lensed Upper & Lower Accretion Arches (Properly centered in tilted frame!)
-        ctx.save();
-        ctx.translate(b.pos.x, b.pos.y);
-        ctx.rotate(tilt);
-
-        // Gravitational bending wraps light from the back of the accretion disk over BOTH poles
-        // Draw concentric lensed halo ring centered cleanly around the Schwarzschild shadow
-        const lensOuterR = b.radius * 1.92;
-        const lensGrad = ctx.createRadialGradient(
-          dopplerSign * b.radius * 0.16,
-          0,
-          b.radius * 0.96,
-          0,
-          0,
-          lensOuterR
-        );
-        lensGrad.addColorStop(0, "rgba(255, 252, 242, 0.0)");
-        lensGrad.addColorStop(0.10, "rgba(255, 248, 224, 0.86)");
-        lensGrad.addColorStop(0.32, "rgba(251, 185, 60, 0.52)");
-        lensGrad.addColorStop(0.62, "rgba(217, 119, 36, 0.18)");
-        lensGrad.addColorStop(0.84, "rgba(147, 51, 234, 0.07)");
-        lensGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.save();
-        ctx.scale(1.04, 1.12); // Slight vertical Einstein-arch elongation over poles
-        ctx.fillStyle = lensGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, lensOuterR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        // A4. Tilted Accretion Disk — Back Layer (Smooth upper half behind shadow, seamless Doppler profile)
-        const diskOuterR = b.radius * 3.15;
-        const diskInnerR = b.radius * 1.02;
-        const dopplerX = dopplerSign * b.radius * 0.34;
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(-diskOuterR * 1.2, -diskOuterR * 1.2, diskOuterR * 2.4, diskOuterR * 1.2 + 1.5);
-        ctx.clip();
-        ctx.scale(1.0, 0.29);
-
-        const backDisk = ctx.createRadialGradient(dopplerX, 0, diskInnerR, 0, 0, diskOuterR);
-        backDisk.addColorStop(0, "rgba(255, 252, 240, 0.92)");
-        backDisk.addColorStop(0.18, "rgba(253, 212, 116, 0.72)");
-        backDisk.addColorStop(0.46, "rgba(234, 128, 36, 0.38)");
-        backDisk.addColorStop(0.75, "rgba(168, 85, 247, 0.14)");
-        backDisk.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = backDisk;
-        ctx.beginPath();
-        ctx.arc(0, 0, diskOuterR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        // A5. Pitch-Black Schwarzschild Event Horizon Shadow (Crisp abyssal core)
-        ctx.fillStyle = "#000000";
-        ctx.beginPath();
-        ctx.arc(0, 0, b.radius * 1.02, 0, Math.PI * 2);
-        ctx.fill();
-
-        // A6. Razor-Clean Relativistic Doppler-Beamed Photon Ring right at Event Horizon Rim
+        // A3. Subtle Warped Einstein Photon-Sphere Smudge Ring
         const photonRing = ctx.createRadialGradient(
-          dopplerSign * b.radius * 0.14,
-          0,
-          b.radius * 0.92,
-          0,
-          0,
-          b.radius * 1.26
+          b.pos.x,
+          b.pos.y,
+          b.radius * 0.94,
+          b.pos.x,
+          b.pos.y,
+          b.radius * 1.34
         );
         photonRing.addColorStop(0, "rgba(0, 0, 0, 0)");
-        photonRing.addColorStop(0.34, "rgba(255, 252, 244, 0.96)");
-        photonRing.addColorStop(0.62, "rgba(251, 191, 36, 0.45)");
-        photonRing.addColorStop(1, "rgba(217, 119, 36, 0)");
+        photonRing.addColorStop(
+          0.38,
+          isWormhole ? "rgba(233, 213, 255, 0.58)" : "rgba(255, 255, 255, 0.44)"
+        );
+        photonRing.addColorStop(
+          0.7,
+          isWormhole ? "rgba(168, 85, 247, 0.24)" : "rgba(192, 132, 252, 0.16)"
+        );
+        photonRing.addColorStop(1, "rgba(0, 0, 0, 0)");
         ctx.fillStyle = photonRing;
         ctx.beginPath();
-        ctx.arc(0, 0, b.radius * 1.26, 0, Math.PI * 2);
+        ctx.arc(b.pos.x, b.pos.y, b.radius * 1.34, 0, Math.PI * 2);
         ctx.fill();
 
-        // Re-stamp pitch-black horizon shadow so inner abyss stays 100% pure black
+        // A4. Pure Pitch-Black Schwarzschild Event Horizon Core
         ctx.fillStyle = "#000000";
         ctx.beginPath();
-        ctx.arc(0, 0, b.radius * 0.95, 0, Math.PI * 2);
+        ctx.arc(b.pos.x, b.pos.y, b.radius, 0, Math.PI * 2);
         ctx.fill();
-
-        // A7. Tilted Accretion Disk — Front Layer (Seamless bridge crossing in front of event horizon)
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(-diskOuterR * 1.2, -1.5, diskOuterR * 2.4, diskOuterR * 1.2 + 1.5);
-        ctx.clip();
-        ctx.scale(1.0, 0.29);
-
-        const frontDisk = ctx.createRadialGradient(dopplerX, 0, diskInnerR * 0.94, 0, 0, diskOuterR);
-        frontDisk.addColorStop(0, "rgba(255, 254, 246, 0.96)");
-        frontDisk.addColorStop(0.18, "rgba(253, 214, 120, 0.78)");
-        frontDisk.addColorStop(0.46, "rgba(234, 128, 36, 0.44)");
-        frontDisk.addColorStop(0.75, "rgba(168, 85, 247, 0.16)");
-        frontDisk.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = frontDisk;
-        ctx.beginPath();
-        ctx.arc(0, 0, diskOuterR, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Relativistic Doppler hot plasma shearing streaks (soft volumetric smudges)
-        for (let k = 0; k < 4; k++) {
-          const ka = timeMs * 0.002 * spinDir + k * (Math.PI * 0.5);
-          const kr = b.radius * (1.38 + (k % 2) * 0.44);
-          if (Math.sin(ka) > -0.1) {
-            const xk = Math.cos(ka) * kr;
-            const yk = Math.sin(ka) * kr;
-            const approachBoost = xk * dopplerSign > 0 ? 1.2 : 0.65;
-            drawSoftSmudge(
-              ctx,
-              xk,
-              yk,
-              b.radius * 0.36,
-              "255, 248, 224",
-              0.32 * approachBoost
-            );
-          }
-        }
-        ctx.restore();
-
-        // Subtle dark equatorial dust absorption lane on far edge for authentic Interstellar depth
-        ctx.save();
-        ctx.scale(1.0, 0.29);
-        const eqHighlight = ctx.createRadialGradient(
-          dopplerSign * b.radius * 1.15,
-          b.radius * 0.25,
-          0,
-          dopplerSign * b.radius * 1.15,
-          b.radius * 0.25,
-          b.radius * 1.15
-        );
-        eqHighlight.addColorStop(0, "rgba(255, 255, 250, 0.52)");
-        eqHighlight.addColorStop(0.5, "rgba(253, 224, 145, 0.18)");
-        eqHighlight.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = eqHighlight;
-        ctx.beginPath();
-        ctx.arc(dopplerSign * b.radius * 1.15, b.radius * 0.25, b.radius * 1.15, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        ctx.restore(); // End tilted black-hole frame
 
         // Minimalist Tag
         ctx.font = "bold 9px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
-        ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
-        ctx.fillText(b.name.toUpperCase(), b.pos.x, b.pos.y + b.radius + 11);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
+        ctx.fillText(b.name.toUpperCase(), b.pos.x, b.pos.y + b.radius + 10);
         ctx.font = "7px monospace";
         ctx.fillStyle = b.linkedBodyId
           ? "rgba(233, 213, 255, 0.78)"
-          : "rgba(252, 211, 77, 0.78)";
+          : "rgba(216, 180, 254, 0.7)";
         ctx.fillText(
           b.linkedBodyId
             ? `WORMHOLE IN [${b.pairLabel || "A"}]`
-            : `KERR ERGOSPHERE ${spinDir > 0 ? "CW" : "CCW"}`,
+            : `SINGULARITY ${spinDir > 0 ? "CW" : "CCW"}`,
           b.pos.x,
-          b.pos.y + b.radius + 22
+          b.pos.y + b.radius + 21
         );
         ctx.restore();
         continue;
@@ -2498,7 +2403,59 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     }
   };
 
-  // --- SEQUENTIAL NAVIGATION GATES (PURE WHITE / PURPLE VOLUMETRIC HALOS, ZERO GREEN) ---
+  // --- SEQUENTIAL CHECKPOINTS (CLEAN LOCATION MARKER ONLY — NO CIRCLES OR EXTRAS OVER IT) ---
+  const drawLocationMarkerPin = (
+    ctx: CanvasRenderingContext2D,
+    tipX: number,
+    tipY: number,
+    pinScale: number,
+    fillColor: string,
+    holeColor: string,
+    labelText: string,
+    alpha: number
+  ) => {
+    const headR = 9.5 * pinScale;
+    const pinHeight = 24 * pinScale;
+    const headY = tipY - pinHeight + headR;
+    const angle = Math.PI * 0.22;
+    const rightX = tipX + Math.cos(angle) * headR;
+    const leftX = tipX - Math.cos(angle) * headR;
+    const sideY = headY + Math.sin(angle) * headR;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    ctx.fillStyle = fillColor;
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+
+    ctx.beginPath();
+    ctx.arc(tipX, headY, headR, Math.PI - angle, angle, false);
+    ctx.quadraticCurveTo(rightX - headR * 0.12, tipY - pinHeight * 0.22, tipX, tipY);
+    ctx.quadraticCurveTo(leftX + headR * 0.12, tipY - pinHeight * 0.22, leftX, sideY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = holeColor;
+    ctx.beginPath();
+    ctx.arc(tipX, headY, headR * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (labelText) {
+      ctx.font = "bold 9px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+      ctx.fillText(labelText, tipX + 1, tipY + 6);
+      ctx.fillStyle = fillColor;
+      ctx.fillText(labelText, tipX, tipY + 5);
+    }
+
+    ctx.restore();
+  };
+
   const renderCheckpointsList = (
     ctx: CanvasRenderingContext2D,
     checkpoints: GoalEntity[],
@@ -2507,75 +2464,49 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   ) => {
     const activeCp = checkpoints.find((c) => !c.completed);
     const isWhiteTheme = themeColor === "#ffffff";
-    const themeRgb = isWhiteTheme ? "255, 255, 255" : "192, 132, 252";
 
     for (const cp of checkpoints) {
       const isDone = cp.completed;
       const isActive = cp === activeCp;
       const isFinal = !!cp.isFinal;
 
-      ctx.save();
-      ctx.translate(cp.pos.x, cp.pos.y);
-
-      const pulse = isActive ? 1.0 + 0.07 * Math.sin(timeMs * 0.005) : 1.0;
-      const radius = cp.radius * pulse;
-
       if (isDone) {
-        drawSoftSmudge(ctx, 0, 0, radius * 1.15, "216, 180, 254", 0.16);
-        ctx.fillStyle = "rgba(233, 213, 255, 0.78)";
-        ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("✓", 0, 0);
-
-        ctx.font = "7.5px monospace";
-        ctx.fillStyle = "rgba(216, 180, 254, 0.52)";
-        ctx.fillText("CLEARED", 0, radius + 7);
+        drawLocationMarkerPin(
+          ctx,
+          cp.pos.x,
+          cp.pos.y,
+          0.78,
+          isWhiteTheme ? "#e2e8f0" : "#c084fc",
+          "#000000",
+          "CLEARED",
+          0.32
+        );
       } else if (isActive) {
-        // Soft volumetric nebula halo + razor-thin 1px optical ring
-        drawSoftSmudge(ctx, 0, 0, radius * 1.65, themeRgb, isFinal ? 0.24 : 0.17);
-        drawSoftSmudge(ctx, 0, 0, radius * 0.45, "255, 255, 255", 0.25);
-
-        ctx.strokeStyle = isWhiteTheme
-          ? "rgba(255, 255, 255, 0.78)"
-          : "rgba(192, 132, 252, 0.85)";
-        ctx.lineWidth = isFinal ? 1.25 : 0.95;
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Center optical pinpoint
-        ctx.fillStyle = "#ffffff";
-        ctx.beginPath();
-        ctx.arc(0, 0, isFinal ? 2.4 : 1.8, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.font = "bold 9px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        ctx.fillStyle = isWhiteTheme ? "#ffffff" : "#e9d5ff";
-        ctx.fillText(cp.name || (isFinal ? "OMEGA BEACON" : "GATEWAY"), 0, radius + 8);
-
-        ctx.font = "7.5px monospace";
-        ctx.fillStyle = isWhiteTheme
-          ? "rgba(255, 255, 255, 0.6)"
-          : "rgba(192, 132, 252, 0.78)";
-        ctx.fillText("TARGET ACQUIRED", 0, radius + 20);
+        const bob = Math.sin(timeMs * 0.005) * 2.5;
+        const activeCol = isWhiteTheme ? "#ffffff" : "#c084fc";
+        drawLocationMarkerPin(
+          ctx,
+          cp.pos.x,
+          cp.pos.y + bob,
+          isFinal ? 1.15 : 1.05,
+          activeCol,
+          "#000000",
+          cp.name || (isFinal ? "OMEGA BEACON" : "GATEWAY"),
+          1.0
+        );
       } else {
-        drawSoftSmudge(ctx, 0, 0, radius * 1.1, "255, 255, 255", 0.08);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
-        ctx.beginPath();
-        ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.font = "8px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        ctx.fillStyle = "rgba(255, 255, 255, 0.34)";
-        ctx.fillText(`${cp.name || "GATE"}`, 0, radius + 8);
+        const queuedCol = isWhiteTheme ? "#cbd5e1" : "#c084fc";
+        drawLocationMarkerPin(
+          ctx,
+          cp.pos.x,
+          cp.pos.y,
+          0.88,
+          queuedCol,
+          "#000000",
+          cp.name || (isFinal ? "OMEGA BEACON" : "GATE"),
+          0.55
+        );
       }
-
-      ctx.restore();
     }
   };
 

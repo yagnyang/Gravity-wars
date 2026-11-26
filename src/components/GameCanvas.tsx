@@ -352,24 +352,68 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   ) => {
     ctx.clearRect(0, 0, 1200, 700);
 
-    // 1. Authentic Space Background from original APK
-    const starfield = getImage("/assets/sprites/starfieldHD.png");
-    if (starfield) {
-      ctx.drawImage(starfield, 0, 0, 1200, 700);
-      ctx.fillStyle = "rgba(2, 6, 23, 0.40)";
-      ctx.fillRect(0, 0, 1200, 700);
-    } else {
-      ctx.fillStyle = "#030712";
-      ctx.fillRect(0, 0, 1200, 700);
-    }
+    // 1. Pitch-Black Deep Space Background with Dimming & Brightening Point Stars
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, 1200, 700);
 
-    // Dynamic subtle stellar scintillation
-    for (const star of starFieldRef.current) {
-      const twinkle = star.alpha * (0.75 + 0.25 * Math.sin(timeMs * 0.003 + star.x * 0.05));
-      ctx.fillStyle = `rgba(255, 255, 255, ${twinkle})`;
-      ctx.beginPath();
-      ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
-      ctx.fill();
+    const blackHoles = bodies.filter((b) => b.type === "black_hole");
+    for (let i = 0; i < starFieldRef.current.length; i++) {
+      const star = starFieldRef.current[i];
+      const dimBright = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(timeMs * 0.0025 + star.x * 0.05 + i));
+      const alpha = Math.max(0.06, Math.min(1, star.alpha * dimBright));
+      let drawX = star.x;
+      let drawY = star.y;
+      let lensedStrength = 0;
+      let lensAngle = 0;
+      let lensRadius = 0;
+      let bhX = 0;
+      let bhY = 0;
+      let swallowed = false;
+
+      for (const bh of blackHoles) {
+        const dx = drawX - bh.pos.x;
+        const dy = drawY - bh.pos.y;
+        const dist = Math.hypot(dx, dy);
+        const rs = bh.radius;
+        const lensRange = rs * 5.2;
+        if (dist < lensRange) {
+          if (dist < rs * 0.42) {
+            swallowed = true;
+            break;
+          }
+          const einsteinR = rs * 1.48;
+          const falloff = 1 - dist / lensRange;
+          const smoothFalloff = falloff * falloff * (3 - 2 * falloff);
+          const lensedDist = (dist + Math.sqrt(dist * dist + 4 * einsteinR * einsteinR)) * 0.5;
+          const safeDist = Math.max(rs * 1.06, dist + (lensedDist - dist) * smoothFalloff);
+          const ang = Math.atan2(dy, dx);
+          drawX = bh.pos.x + Math.cos(ang) * safeDist;
+          drawY = bh.pos.y + Math.sin(ang) * safeDist;
+          if (smoothFalloff > lensedStrength) {
+            lensedStrength = smoothFalloff;
+            lensAngle = ang;
+            lensRadius = safeDist;
+            bhX = bh.pos.x;
+            bhY = bh.pos.y;
+          }
+        }
+      }
+      if (swallowed) continue;
+
+      if (lensedStrength > 0.22 && lensRadius > 2) {
+        const arcHalf = Math.min(0.5, lensedStrength * 0.38);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(1, alpha * 1.4)})`;
+        ctx.lineWidth = star.r * 1.25;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(bhX, bhY, lensRadius, lensAngle - arcHalf, lensAngle + arcHalf);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(drawX, drawY, star.r * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // 2. Play Area Boundaries
@@ -808,63 +852,36 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.restore();
     }
 
-    // 5. Goals
+    // 5. Goals (Clean Location Marker Pin — No Circles Over It)
     for (const g of goals) {
       if (g.completed) continue;
+      const tipX = g.pos.x;
+      const tipY = g.pos.y + Math.sin(timeMs * 0.005) * 2.5;
+      const headR = 10;
+      const pinH = 26;
+      const headY = tipY - pinH + headR;
+      const ang = Math.PI * 0.22;
+      const rx = tipX + Math.cos(ang) * headR;
+      const lx = tipX - Math.cos(ang) * headR;
+      const sy = headY + Math.sin(ang) * headR;
 
       ctx.save();
-      ctx.translate(g.pos.x, g.pos.y);
-
-      // Radar pulse
-      ctx.strokeStyle = g.type === "direction" ? "#a855f7" : "#10b981";
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([5, 5]);
+      ctx.fillStyle = g.type === "direction" ? "#c084fc" : "#ffffff";
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 1.6;
+      ctx.lineJoin = "round";
       ctx.beginPath();
-      ctx.arc(0, 0, g.radius, 0, Math.PI * 2);
+      ctx.arc(tipX, headY, headR, Math.PI - ang, ang, false);
+      ctx.quadraticCurveTo(rx - headR * 0.12, tipY - pinH * 0.22, tipX, tipY);
+      ctx.quadraticCurveTo(lx + headR * 0.12, tipY - pinH * 0.22, lx, sy);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
-      ctx.setLineDash([]);
 
-      if (g.type === "direction" && g.requiredDirection) {
-        // Draw directional gate with real arrow sprite from APK
-        const angle = Math.atan2(g.requiredDirection.y, g.requiredDirection.x);
-        ctx.rotate(angle);
-
-        const arrowImg = getImage("/assets/sprites/arrowStart.png");
-        if (arrowImg) {
-          ctx.drawImage(arrowImg, -16, -16, 32, 32);
-        } else {
-          ctx.fillStyle = "#c084fc";
-          ctx.beginPath();
-          ctx.moveTo(18, 0);
-          ctx.lineTo(-10, -12);
-          ctx.lineTo(-4, 0);
-          ctx.lineTo(-10, 12);
-          ctx.closePath();
-          ctx.fill();
-        }
-      } else {
-        // Target star sprite from APK!
-        const starImg = getImage("/assets/sprites/star.png");
-        if (starImg) {
-          ctx.drawImage(
-            starImg,
-            -g.radius * 0.75,
-            -g.radius * 0.75,
-            g.radius * 1.5,
-            g.radius * 1.5
-          );
-        } else {
-          ctx.fillStyle = "rgba(16, 185, 129, 0.25)";
-          ctx.beginPath();
-          ctx.arc(0, 0, g.radius * 0.6, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = "#34d399";
-          ctx.beginPath();
-          ctx.arc(0, 0, 5, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
+      ctx.fillStyle = "#000000";
+      ctx.beginPath();
+      ctx.arc(tipX, headY, headR * 0.42, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
@@ -979,37 +996,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.restore();
     }
 
-    // 7. Slingshot Vector Aiming Arrow (when Aiming - sharp continuous line)
+    // 7. Slingshot Volumetric Smudge Aiming Plume (No triangle arrows!)
     if (comet.state === "aiming" && action.aimPower > 0.05) {
-      const aimLen = action.aimPower * 110;
-      const ex = comet.pos.x + action.aimVector.x * aimLen;
-      const ey = comet.pos.y + action.aimVector.y * aimLen;
-
+      const aimLen = action.aimPower * 100;
       ctx.save();
-      ctx.setLineDash([]);
-      // Slingshot pull line
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 2.0;
-      ctx.beginPath();
-      ctx.moveTo(comet.pos.x, comet.pos.y);
-      ctx.lineTo(ex, ey);
-      ctx.stroke();
-
-      // Sharp arrow tip
-      const angle = Math.atan2(action.aimVector.y, action.aimVector.x);
-      ctx.fillStyle = "#38bdf8";
-      ctx.beginPath();
-      ctx.moveTo(ex, ey);
-      ctx.lineTo(
-        ex - 12 * Math.cos(angle - Math.PI / 6),
-        ey - 12 * Math.sin(angle - Math.PI / 6)
-      );
-      ctx.lineTo(
-        ex - 12 * Math.cos(angle + Math.PI / 6),
-        ey - 12 * Math.sin(angle + Math.PI / 6)
-      );
-      ctx.closePath();
-      ctx.fill();
+      for (let p = 1; p <= 6; p++) {
+        const frac = p / 6;
+        const px = comet.pos.x + action.aimVector.x * aimLen * frac;
+        const py = comet.pos.y + action.aimVector.y * aimLen * frac;
+        const fade = 1 - frac * 0.65;
+        const r = 6.5 * fade + 2.0;
+        const g = ctx.createRadialGradient(px, py, 0, px, py, r);
+        g.addColorStop(0, `rgba(255, 255, 255, ${0.42 * fade})`);
+        g.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
