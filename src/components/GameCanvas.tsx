@@ -175,10 +175,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const goals = goalsRef.current;
       const input = inputManagerRef.current!;
 
-      // Poll laptop input (Mouse / Touchpad + Keyboard)
+      // Poll controller-only input
       const action = input.getActionState(comet.pos, comet.state);
 
-      // Quick restart handler (R key)
+      // Quick restart handler ([Y] / [Back])
       if (action.quickRestart && onRestartRequest) {
         onRestartRequest();
       }
@@ -295,14 +295,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     animFrameRef.current = requestAnimationFrame(gameLoop);
 
-    const onWindowMouseUp = () => {
-      inputManagerRef.current?.handleMouseUp();
-    };
-    window.addEventListener("mouseup", onWindowMouseUp);
-
     return () => {
       isRunning = false;
-      window.removeEventListener("mouseup", onWindowMouseUp);
       if (animFrameRef.current) {
         cancelAnimationFrame(animFrameRef.current);
       }
@@ -1149,86 +1143,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     ctx.restore();
   };
 
-  // Mouse / Touchpad / Touchscreen Event Handlers
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || !inputManagerRef.current) return;
-    const scaleX = 1200 / rect.width;
-    const scaleY = 700 / rect.height;
-    const wx = (e.clientX - rect.left) * scaleX;
-    const wy = (e.clientY - rect.top) * scaleY;
-
-    inputManagerRef.current.handleMouseDown(
-      wx,
-      wy,
-      cometRef.current.pos,
-      cometRef.current.state === "flying"
-    );
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || !inputManagerRef.current) return;
-    const scaleX = 1200 / rect.width;
-    const scaleY = 700 / rect.height;
-    const wx = (e.clientX - rect.left) * scaleX;
-    const wy = (e.clientY - rect.top) * scaleY;
-
-    inputManagerRef.current.handleMouseMove(wx, wy);
-  };
-
-  const handleMouseUp = () => {
-    inputManagerRef.current?.handleMouseUp();
-  };
-
-  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
-    if (e.touches.length === 0) return;
-    const touch = e.touches[0];
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || !inputManagerRef.current) return;
-    const scaleX = 1200 / rect.width;
-    const scaleY = 700 / rect.height;
-    const wx = (touch.clientX - rect.left) * scaleX;
-    const wy = (touch.clientY - rect.top) * scaleY;
-
-    inputManagerRef.current.handleMouseDown(
-      wx,
-      wy,
-      cometRef.current.pos,
-      cometRef.current.state === "flying"
-    );
-  };
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
-    if (e.touches.length === 0) return;
-    const touch = e.touches[0];
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || !inputManagerRef.current) return;
-    const scaleX = 1200 / rect.width;
-    const scaleY = 700 / rect.height;
-    const wx = (touch.clientX - rect.left) * scaleX;
-    const wy = (touch.clientY - rect.top) * scaleY;
-
-    inputManagerRef.current.handleMouseMove(wx, wy);
-  };
-
-  const handleTouchEnd = () => {
-    inputManagerRef.current?.handleMouseUp();
-  };
-
   return (
     <div className="relative w-full aspect-[12/7] max-w-[1200px] mx-auto bg-slate-950 rounded-2xl overflow-hidden shadow-2xl border border-slate-800">
       <canvas
         ref={canvasRef}
         width={1200}
         height={700}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className="w-full h-full cursor-crosshair block select-none touch-none"
+        className="w-full h-full block select-none pointer-events-none"
       />
     </div>
   );

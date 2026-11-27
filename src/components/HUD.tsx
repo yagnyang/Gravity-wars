@@ -108,7 +108,7 @@ export const HUD: React.FC<HUDProps> = ({
                 onRestart();
               }}
               onMouseEnter={() => audio.playUiHover()}
-              title="Restart Level (Press R)"
+              title="Restart Level [Y]"
               className="alive-btn p-2.5 rounded-xl glass-panel text-zinc-300 hover:text-white transition cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
@@ -119,7 +119,7 @@ export const HUD: React.FC<HUDProps> = ({
                 onOpenLevelSelect();
               }}
               onMouseEnter={() => audio.playUiHover()}
-              title="Mission Catalog"
+              title="Mission Catalog [START]"
               className="alive-btn p-2.5 rounded-xl glass-panel text-zinc-300 hover:text-white transition cursor-pointer"
             >
               <Menu className="w-4 h-4" />
@@ -128,36 +128,36 @@ export const HUD: React.FC<HUDProps> = ({
         </div>
       </div>
 
-      {/* Bottom Controls Legend */}
+      {/* Bottom Controls Legend (Pure Controller) */}
       <div className="flex items-end justify-between gap-4">
         <div className="glass-panel-subtle rounded-xl px-4 py-2 text-xs text-zinc-400 shadow-lg flex flex-wrap items-center gap-3 sm:gap-4 pointer-events-auto font-mono text-[11px]">
           <div className="flex items-center gap-2">
             <span className="px-1.5 py-0.5 rounded bg-white/[0.08] border border-white/10 text-white font-semibold">
-              DRAG / STICK
+              L-STICK / [RT]
             </span>
-            <span className="text-zinc-300">Aim & Launch</span>
+            <span className="text-zinc-300">Aim &amp; Launch</span>
           </div>
 
           <div className="hidden sm:block w-px h-3 bg-white/10" />
 
           <div className="flex items-center gap-1.5">
-            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-300">[W] / Stick ▲</span>
+            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-300">R-Stick ▲</span>
             <span className="text-zinc-400">Boost</span>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-300">[S] / Stick ▼</span>
+            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-300">R-Stick ▼</span>
             <span className="text-zinc-400">Brake</span>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-300">[A][D]</span>
+            <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-300">R-Stick ◀▶</span>
             <span className="text-zinc-400">Steer</span>
           </div>
         </div>
 
         <div className="text-[11px] text-zinc-400 glass-panel-subtle px-3.5 py-1.5 rounded-xl border border-white/[0.06] hidden sm:block font-mono">
-          🎮 Controller Calibrated • Pull back & release to launch
+          Controller-Only Mode • [A / RT] Launch • [Y] Restart
         </div>
       </div>
     </div>

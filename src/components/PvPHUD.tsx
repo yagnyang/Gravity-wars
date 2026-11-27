@@ -27,6 +27,8 @@ interface PlayerTelemetry {
 interface PvPHUDProps {
   score: PvPScore;
   roundNumber: number;
+  maxStages?: number;
+  roundHistory?: RoundWinner[];
   targetScore: number;
   secondsLeft: number;
   arenaNumber: number;
@@ -39,6 +41,7 @@ interface PvPHUDProps {
   singleControllerMode?: boolean;
   roundWinner: RoundWinner;
   roundMessage: string;
+  autoAdvanceSeconds?: number | null;
   arenaName: string;
   arenaCategory: string;
   arenaModules?: string[];
@@ -69,6 +72,7 @@ function formatCompactStatus(
     return `${oobRemaining.toFixed(1)}s`;
   }
   if (status === "ORBIT_CLEAR") return "CLEAR";
+  if (status === "LOCKED") return "LOCKED";
   if (status === "SIGNAL_LOST") return "LOST";
   if (status === "IMPACT") return "IMPACT";
   return null;
@@ -77,6 +81,8 @@ function formatCompactStatus(
 export const PvPHUD: React.FC<PvPHUDProps> = ({
   score,
   roundNumber,
+  maxStages = 6,
+  roundHistory = [],
   targetScore,
   secondsLeft,
   arenaNumber,
@@ -87,6 +93,7 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
   singleControllerMode = false,
   roundWinner,
   roundMessage,
+  autoAdvanceSeconds = null,
   arenaName,
   arenaDifficulty,
   arenaSeed,
@@ -96,7 +103,10 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
   onOpenControlsSetup,
   onOpenBriefing,
 }) => {
-  const isMatchOver = score.p1 >= targetScore || score.p2 >= targetScore;
+  const isMatchOver =
+    score.p1 >= targetScore ||
+    score.p2 >= targetScore ||
+    roundHistory.length >= maxStages;
   const p1MaxFuel = p1.maxFuel ?? 100;
   const p2MaxFuel = p2.maxFuel ?? 100;
   const p1FuelPct = Math.max(0, Math.min(100, (p1.fuel / p1MaxFuel) * 100));
@@ -239,7 +249,7 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
 
           <div className="flex items-center gap-1.5 mt-0.5 text-[8.5px] font-mono tracking-wider">
             <span className="text-purple-300 uppercase">
-              RD {roundNumber} · FT{targetScore}
+              STAGE {Math.min(roundNumber, maxStages)}/{maxStages} · FT{targetScore}
             </span>
             <span className="text-zinc-600">·</span>
             <span className="text-zinc-300 uppercase">
@@ -368,8 +378,25 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
       </div>
 
       {/* --- ROUND BANNER OVERLAY (OBSIDIAN & ELECTRIC PURPLE) --- */}
-      {roundWinner && !isMatchOver && (
+      {roundWinner && (
         <div className="self-center pointer-events-auto glass-panel-purple rounded-3xl px-7 py-5 flex flex-col items-center gap-2.5 shadow-[0_0_60px_rgba(0,0,0,0.9),0_0_40px_rgba(168,85,247,0.2)] animate-in fade-in zoom-in-95 duration-200 text-center">
+          {(roundWinner === "p1" || roundWinner === "p2") && (
+            <div className="flex items-center gap-2">
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold tracking-widest uppercase ${
+                  roundWinner === "p1"
+                    ? "bg-white text-black shadow-[0_0_16px_rgba(255,255,255,0.45)]"
+                    : "bg-purple-500 text-white shadow-[0_0_16px_rgba(168,85,247,0.55)]"
+                }`}
+              >
+                {roundWinner === "p1" ? "PLAYER 1 +1 POINT" : "PLAYER 2 +1 POINT"}
+              </span>
+              <span className="text-[10px] font-mono text-zinc-300 tracking-wider">
+                {score.p1} – {score.p2} (FIRST TO {targetScore})
+              </span>
+            </div>
+          )}
+
           <div
             className={`text-sm font-semibold tracking-wide ${
               roundWinner === "failed" ? "text-purple-200" : "text-white"
@@ -377,78 +404,63 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
           >
             {roundMessage}
           </div>
-          <div className="flex items-center gap-2.5 mt-1">
-            {onRetryArena && (
+
+          {isMatchOver ? (
+            <div className="text-[11px] font-mono tracking-widest text-purple-200 uppercase animate-pulse">
+              {score.p1 >= targetScore
+                ? `PLAYER 1 REACHED ${targetScore} POINTS — SESSION COMPLETE`
+                : score.p2 >= targetScore
+                ? `PLAYER 2 REACHED ${targetScore} POINTS — SESSION COMPLETE`
+                : `${maxStages}/${maxStages} STAGES COMPLETED — SESSION COMPLETE`}
+            </div>
+          ) : autoAdvanceSeconds !== null ? (
+            <div className="flex flex-col items-center gap-2 mt-0.5">
+              <div className="text-[11px] font-mono tracking-widest text-purple-200 uppercase">
+                MOVING TO STAGE {Math.min(roundNumber + 1, maxStages)}/{maxStages} IN {Math.max(1, autoAdvanceSeconds)}s...
+              </div>
               <button
                 onClick={() => {
                   audio.playUiClick();
-                  onRetryArena();
+                  onNextRound();
                 }}
                 onMouseEnter={() => audio.playUiHover()}
-                className={`alive-btn px-5 py-2 rounded-xl font-semibold text-xs tracking-wider transition shadow-lg cursor-pointer ${
-                  roundWinner === "failed"
-                    ? "bg-white hover:bg-purple-100 text-black"
-                    : "border border-white/15 hover:bg-white/[0.06] text-zinc-200"
-                }`}
+                className="alive-btn px-5 py-2 rounded-xl bg-white hover:bg-purple-100 text-black font-semibold text-xs tracking-wider transition shadow-lg cursor-pointer"
               >
-                RETRY LEVEL
+                NEXT STAGE NOW [A / Y]
               </button>
-            )}
-            <button
-              onClick={() => {
-                audio.playUiClick();
-                onNextRound();
-              }}
-              onMouseEnter={() => audio.playUiHover()}
-              className={`alive-btn px-5 py-2 rounded-xl font-semibold text-xs tracking-wider transition shadow-lg cursor-pointer ${
-                roundWinner === "failed" && onRetryArena
-                  ? "border border-purple-400/35 bg-purple-500/15 hover:bg-purple-500/25 text-white"
-                  : "bg-white hover:bg-purple-100 text-black"
-              }`}
-            >
-              NEXT LEVEL [Y]
-            </button>
-            <button
-              onClick={() => {
-                audio.playUiClick();
-                onRerollSeed();
-              }}
-              onMouseEnter={() => audio.playUiHover()}
-              className="alive-btn px-4 py-2 rounded-xl border border-white/15 hover:bg-white/[0.06] text-zinc-300 text-xs transition flex items-center gap-1.5 cursor-pointer"
-            >
-              <Dices className="w-3.5 h-3.5 text-purple-300" />
-              <span>RANDOM</span>
-            </button>
-          </div>
+            </div>
+          ) : null}
         </div>
       )}
 
-      {/* --- BOTTOM CENTERED FLOATING DOCK WITH ARENA PROGRESS --- */}
+      {/* --- BOTTOM CENTERED FLOATING DOCK WITH 6-STAGE SESSION PROGRESS --- */}
       <div className="flex flex-col items-center gap-1.5 font-mono">
-        {!isRandomArena && totalArenas > 0 && (
-          <div className="glass-panel rounded-full px-3 py-1 flex items-center gap-1.5 border border-white/10">
-            {Array.from({ length: totalArenas }, (_, idx) => {
-              const isCurrent = idx + 1 === arenaNumber;
-              const isCompleted = idx + 1 < arenaNumber;
-              return (
-                <span
-                  key={idx}
-                  className={`rounded-full transition-all ${
-                    isCurrent
-                      ? "w-2.5 h-2.5 bg-purple-400 shadow-[0_0_8px_rgba(192,132,252,0.95)]"
-                      : isCompleted
-                      ? "w-1.5 h-1.5 bg-white/75"
-                      : "w-1.5 h-1.5 bg-white/20"
-                  }`}
-                  title={`Level ${idx + 1}`}
-                />
-              );
-            })}
-            <span className="text-[9px] text-zinc-400 ml-1.5 tabular-nums">
-              {arenaNumber}/{totalArenas}
-            </span>
-          </div>
-        )}
+        <div className="glass-panel rounded-full px-3 py-1 flex items-center gap-1.5 border border-white/10">
+          {Array.from({ length: maxStages }, (_, idx) => {
+            const pastResult = roundHistory[idx];
+            const isCurrent = idx === roundHistory.length && !isMatchOver;
+            return (
+              <span
+                key={idx}
+                className={`rounded-full transition-all ${
+                  pastResult === "p1"
+                    ? "w-2 h-2 bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)]"
+                    : pastResult === "p2"
+                    ? "w-2 h-2 bg-purple-400 shadow-[0_0_8px_rgba(192,132,252,0.95)]"
+                    : pastResult === "draw" || pastResult === "failed"
+                    ? "w-2 h-2 bg-zinc-500"
+                    : isCurrent
+                    ? "w-2.5 h-2.5 border border-purple-300 bg-purple-400/40 shadow-[0_0_8px_rgba(192,132,252,0.95)] animate-pulse"
+                    : "w-1.5 h-1.5 bg-white/20"
+                }`}
+                title={`Stage ${idx + 1} of ${maxStages}`}
+              />
+            );
+          })}
+          <span className="text-[9px] text-zinc-400 ml-1.5 tabular-nums">
+            STAGE {Math.min(roundNumber, maxStages)}/{maxStages}
+          </span>
+        </div>
         <div className="pointer-events-auto glass-panel rounded-2xl p-1 flex items-center gap-1 border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.75)]">
           {onOpenBriefing && (
             <button
@@ -458,10 +470,10 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
               }}
               onMouseEnter={() => audio.playUiHover()}
               className="alive-btn rounded-xl px-3 py-1.5 text-zinc-300 hover:text-white hover:bg-purple-500/15 transition text-[11px] flex items-center gap-1.5 cursor-pointer"
-              title="Pre-duel recon & rules"
+              title="Pre-duel recon & rules [BACK]"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-purple-300" />
-              <span>RECON</span>
+              <span>RECON [BACK]</span>
             </button>
           )}
 
@@ -472,10 +484,10 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
             }}
             onMouseEnter={() => audio.playUiHover()}
             className="alive-btn rounded-xl px-3 py-1.5 text-zinc-300 hover:text-white hover:bg-purple-500/15 transition text-[11px] flex items-center gap-1.5 cursor-pointer"
-            title="Controller assignment & tuning"
+            title="Controller assignment & tuning [START]"
           >
             <Sliders className="w-3.5 h-3.5 text-purple-300" />
-            <span>CONTROLS</span>
+            <span>CONTROLS [START]</span>
           </button>
 
           <button
@@ -498,10 +510,10 @@ export const PvPHUD: React.FC<PvPHUDProps> = ({
             }}
             onMouseEnter={() => audio.playUiHover()}
             className="alive-btn rounded-xl px-3 py-1.5 bg-purple-500/20 border border-purple-400/30 text-white hover:bg-purple-500/35 transition text-[11px] flex items-center gap-1.5 cursor-pointer"
-            title="Advance to next level [Y]"
+            title="Relaunch comet in-flight [Y] / Advance stage when done"
           >
             <RotateCcw className="w-3.5 h-3.5 text-purple-200" />
-            <span>NEXT [Y]</span>
+            <span>RELAUNCH [Y]</span>
           </button>
         </div>
       </div>

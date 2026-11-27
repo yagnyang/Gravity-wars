@@ -61,14 +61,28 @@ export class PvPInputManager {
   // Gamepad button memory for triggers / releases & Hall-effect speed notch detents
   private p1GpLaunchHeld = false;
   private p2GpLaunchHeld = false;
-  private prevP1RestartBtn = false;
-  private prevP2RestartBtn = false;
+  private p1LaunchButtonsCleared = false;
+  private p2LaunchButtonsCleared = false;
+  private prevP1RestartBtn = true;
+  private prevP2RestartBtn = true;
+  private prevP1MenuBtn = true;
+  private prevP2MenuBtn = true;
+  private prevP1BriefingBtn = true;
+  private prevP2BriefingBtn = true;
+  private prevP1RetryBtn = true;
+  private prevP2RetryBtn = true;
+  private prevP1AdvanceBtn = true;
+  private prevP2AdvanceBtn = true;
   private p1LastSpeedNotch = 6;
   private p2LastSpeedNotch = 6;
 
   private lastTime: number = performance.now();
 
   public onRestartRequest?: () => void;
+  public onPlayerRelaunch?: (player: 1 | 2) => void;
+  public onRetryRequest?: () => void;
+  public onMenuRequest?: () => void;
+  public onBriefingRequest?: () => void;
 
   constructor() {
     this.config = loadControllerConfig();
@@ -175,12 +189,214 @@ export class PvPInputManager {
     this.p2PositionConfirmed = false;
     this.p1GpLaunchHeld = false;
     this.p2GpLaunchHeld = false;
-    this.prevP1ConfirmBtn = false;
-    this.prevP2ConfirmBtn = false;
+    this.p1LaunchButtonsCleared = false;
+    this.p2LaunchButtonsCleared = false;
+    this.prevP1ConfirmBtn = true;
+    this.prevP2ConfirmBtn = true;
+    this.prevP1RestartBtn = true;
+    this.prevP2RestartBtn = true;
+    this.prevP1MenuBtn = true;
+    this.prevP2MenuBtn = true;
+    this.prevP1BriefingBtn = true;
+    this.prevP2BriefingBtn = true;
+    this.prevP1RetryBtn = true;
+    this.prevP2RetryBtn = true;
+    this.prevP1AdvanceBtn = true;
+    this.prevP2AdvanceBtn = true;
+  }
+
+  /**
+   * Immediately locks a player's trigger/launch state so they cannot fire or
+   * maneuver their comet after the opponent completes the level.
+   */
+  public lockPlayer(playerIndex: 1 | 2) {
+    if (playerIndex === 1) {
+      this.p1GpLaunchHeld = false;
+      this.p1LaunchButtonsCleared = false;
+      this.prevP1ConfirmBtn = true;
+    } else {
+      this.p2GpLaunchHeld = false;
+      this.p2LaunchButtonsCleared = false;
+      this.prevP2ConfirmBtn = true;
+    }
+  }
+
+  /**
+   * Resets a single player's aiming/launch latch when their comet respawns
+   * mid-stage within the 1-minute clock so held triggers don't immediately re-fire.
+   */
+  public resetPlayerForRespawn(playerIndex: 1 | 2) {
+    if (playerIndex === 1) {
+      this.p1PositionConfirmed = false;
+      this.p1GpLaunchHeld = false;
+      this.p1LaunchButtonsCleared = false;
+      this.prevP1ConfirmBtn = true;
+      this.prevP1RestartBtn = true;
+    } else {
+      this.p2PositionConfirmed = false;
+      this.p2GpLaunchHeld = false;
+      this.p2LaunchButtonsCleared = false;
+      this.prevP2ConfirmBtn = true;
+      this.prevP2RestartBtn = true;
+    }
+  }
+
+  /**
+   * Keeps button-edge memory synced while paused so releasing or holding a
+   * modal button never causes a phantom trigger on the first gameplay frame.
+   */
+  public syncPausedState() {
+    this.p1GpLaunchHeld = false;
+    this.p2GpLaunchHeld = false;
+    this.p1LaunchButtonsCleared = false;
+    this.p2LaunchButtonsCleared = false;
+
+    const gp1 = this.getGamepadForPlayer(1);
+    if (gp1) {
+      this.prevP1ConfirmBtn = !!(gp1.buttons[0]?.pressed || gp1.buttons[2]?.pressed);
+      this.prevP1RestartBtn = !!gp1.buttons[3]?.pressed;
+      this.prevP1RetryBtn = !!gp1.buttons[2]?.pressed;
+      this.prevP1AdvanceBtn = !!gp1.buttons[0]?.pressed;
+      this.prevP1MenuBtn = !!gp1.buttons[9]?.pressed;
+      this.prevP1BriefingBtn = !!gp1.buttons[8]?.pressed;
+    } else {
+      this.prevP1ConfirmBtn = true;
+      this.prevP1RestartBtn = true;
+      this.prevP1RetryBtn = true;
+      this.prevP1AdvanceBtn = true;
+      this.prevP1MenuBtn = true;
+      this.prevP1BriefingBtn = true;
+    }
+
+    const gp2 = this.getGamepadForPlayer(2);
+    if (gp2) {
+      this.prevP2ConfirmBtn = !!(gp2.buttons[0]?.pressed || gp2.buttons[2]?.pressed);
+      this.prevP2RestartBtn = !!gp2.buttons[3]?.pressed;
+      this.prevP2RetryBtn = !!gp2.buttons[2]?.pressed;
+      this.prevP2AdvanceBtn = !!gp2.buttons[0]?.pressed;
+      this.prevP2MenuBtn = !!gp2.buttons[9]?.pressed;
+      this.prevP2BriefingBtn = !!gp2.buttons[8]?.pressed;
+    } else {
+      this.prevP2ConfirmBtn = true;
+      this.prevP2RestartBtn = true;
+      this.prevP2RetryBtn = true;
+      this.prevP2AdvanceBtn = true;
+      this.prevP2MenuBtn = true;
+      this.prevP2BriefingBtn = true;
+    }
+  }
+
+  public getIdleAction(playerIndex: 1 | 2): PlayerActionState {
+    const angle = playerIndex === 1 ? this.p1AimAngle : this.p2AimAngle;
+    const power = playerIndex === 1 ? this.p1AimPower : this.p2AimPower;
+    return {
+      aimVector: { x: Math.cos(angle), y: Math.sin(angle) },
+      aimPower: power,
+      speedPercent: Math.round(power * 100),
+      isAiming: false,
+      requestLaunch: false,
+      posDelta: { x: 0, y: 0 },
+      positionConfirmed: playerIndex === 1 ? this.p1PositionConfirmed : this.p2PositionConfirmed,
+      thrustPrograde: false,
+      thrustRetrograde: false,
+      thrustPerpLeft: false,
+      thrustPerpRight: false,
+      maneuverVector: { x: 0, y: 0 },
+      speedThrottle: 0,
+      speedShiftActive: false,
+      rawLx: 0,
+      rawRx: 0,
+      rawRy: 0,
+      rawLt: 0,
+    };
+  }
+
+  /**
+   * Polls only round-end / HUD navigation buttons (Next [Y]/[A], Retry [X], Menu [Start], Briefing [Back])
+   * while keeping all comet aiming, positioning, launching, and thrust strictly locked out.
+   */
+  public pollRoundOverNavigation(allowRetryOnA: boolean = false) {
+    this.p1GpLaunchHeld = false;
+    this.p2GpLaunchHeld = false;
+    this.p1LaunchButtonsCleared = false;
+    this.p2LaunchButtonsCleared = false;
+
+    const pollPad = (player: 1 | 2, gp: Gamepad | null) => {
+      if (!gp) return;
+      const yPressed = !!gp.buttons[3]?.pressed;
+      const xPressed = !!gp.buttons[2]?.pressed;
+      const aPressed = !!gp.buttons[0]?.pressed;
+      const startPressed = !!gp.buttons[9]?.pressed;
+      const backPressed = !!gp.buttons[8]?.pressed;
+
+      const prevY = player === 1 ? this.prevP1RestartBtn : this.prevP2RestartBtn;
+      const prevX = player === 1 ? this.prevP1RetryBtn : this.prevP2RetryBtn;
+      const prevA = player === 1 ? this.prevP1AdvanceBtn : this.prevP2AdvanceBtn;
+      const prevStart = player === 1 ? this.prevP1MenuBtn : this.prevP2MenuBtn;
+      const prevBack = player === 1 ? this.prevP1BriefingBtn : this.prevP2BriefingBtn;
+
+      if (player === 1) {
+        this.prevP1RestartBtn = yPressed;
+        this.prevP1RetryBtn = xPressed;
+        this.prevP1AdvanceBtn = aPressed;
+        this.prevP1MenuBtn = startPressed;
+        this.prevP1BriefingBtn = backPressed;
+      } else {
+        this.prevP2RestartBtn = yPressed;
+        this.prevP2RetryBtn = xPressed;
+        this.prevP2AdvanceBtn = aPressed;
+        this.prevP2MenuBtn = startPressed;
+        this.prevP2BriefingBtn = backPressed;
+      }
+
+      if (yPressed && !prevY && this.onRestartRequest) {
+        this.onRestartRequest();
+      } else if (xPressed && !prevX && this.onRetryRequest) {
+        this.onRetryRequest();
+      } else if (aPressed && !prevA) {
+        if (allowRetryOnA && this.onRetryRequest) {
+          this.onRetryRequest();
+        } else if (!allowRetryOnA && this.onRestartRequest) {
+          this.onRestartRequest();
+        }
+      } else if (startPressed && !prevStart && this.onMenuRequest) {
+        this.onMenuRequest();
+      } else if (backPressed && !prevBack && this.onBriefingRequest) {
+        this.onBriefingRequest();
+      }
+    };
+
+    pollPad(1, this.getGamepadForPlayer(1));
+    pollPad(2, this.getGamepadForPlayer(2));
   }
 
   // --- PLAYER 1 ACTION STATE (Strictly Controller Only - Left Screen) ---
   public getP1Action(cometPos: Vector2D, cometState: string, frameDt?: number): PlayerActionState {
+    if (cometState === "locked" || cometState === "goal_reached" || cometState === "crashed" || cometState === "out_of_bounds") {
+      this.p1GpLaunchHeld = false;
+      const gp = this.getGamepadForPlayer(1);
+      if (gp) {
+        const restartPressed = !!gp.buttons[3]?.pressed;
+        const menuPressed = !!gp.buttons[9]?.pressed;
+        const briefingPressed = !!gp.buttons[8]?.pressed;
+        if (restartPressed && !this.prevP1RestartBtn) {
+          if ((cometState === "crashed" || cometState === "out_of_bounds") && this.onPlayerRelaunch) {
+            this.onPlayerRelaunch(1);
+          }
+        } else if (menuPressed && !this.prevP1MenuBtn && this.onMenuRequest) {
+          this.onMenuRequest();
+        } else if (briefingPressed && !this.prevP1BriefingBtn && this.onBriefingRequest) {
+          this.onBriefingRequest();
+        }
+        this.prevP1RestartBtn = restartPressed;
+        this.prevP1MenuBtn = menuPressed;
+        this.prevP1BriefingBtn = briefingPressed;
+        this.prevP1RetryBtn = !!gp.buttons[2]?.pressed;
+        this.prevP1AdvanceBtn = !!gp.buttons[0]?.pressed;
+      }
+      return this.getIdleAction(1);
+    }
+
     const dt = typeof frameDt === "number" && frameDt > 0 ? frameDt : this.getDeltaTime();
     const isAiming = cometState === "aiming";
     let aimVector: Vector2D = {
@@ -206,12 +422,24 @@ export class PvPInputManager {
 
     const gp = this.getGamepadForPlayer(1);
     if (gp) {
-      // 0. Quick match restart shortcut: [Y] / [Triangle] (Button 3) or [Select] (Button 8)
-      const restartPressed = !!(gp.buttons[3]?.pressed || gp.buttons[8]?.pressed);
-      if (restartPressed && !this.prevP1RestartBtn && this.onRestartRequest) {
-        this.onRestartRequest();
+      // 0. Controller HUD shortcuts: [Y] Relaunch own comet while flying (3), [Start] Setup (9), [Back] Recon (8)
+      const restartPressed = !!gp.buttons[3]?.pressed;
+      const menuPressed = !!gp.buttons[9]?.pressed;
+      const briefingPressed = !!gp.buttons[8]?.pressed;
+      if (restartPressed && !this.prevP1RestartBtn) {
+        if (cometState === "flying" && this.onPlayerRelaunch) {
+          this.onPlayerRelaunch(1);
+        }
+      } else if (menuPressed && !this.prevP1MenuBtn && this.onMenuRequest) {
+        this.onMenuRequest();
+      } else if (briefingPressed && !this.prevP1BriefingBtn && this.onBriefingRequest) {
+        this.onBriefingRequest();
       }
       this.prevP1RestartBtn = restartPressed;
+      this.prevP1MenuBtn = menuPressed;
+      this.prevP1BriefingBtn = briefingPressed;
+      this.prevP1RetryBtn = !!gp.buttons[2]?.pressed;
+      this.prevP1AdvanceBtn = !!gp.buttons[0]?.pressed;
 
       // Sticks
       rawLx = gp.axes[0] || 0;
@@ -313,27 +541,36 @@ export class PvPInputManager {
         aimPower = Math.max(0.05, Math.min(1.0, this.p1AimPower));
         speedPercent = Math.round(aimPower * 100);
 
-        // Hall-effect magnetic detent micro-tick on every 10% launch speed notch
-        const notch1 = Math.floor(speedPercent / 10);
+        // Hall-effect magnetic detent micro-tick on every 5% launch speed notch
+        const notch1 = Math.floor(speedPercent / 5);
         if (notch1 !== this.p1LastSpeedNotch) {
           this.p1LastSpeedNotch = notch1;
-          haptics.playMagneticDetent(1, gp, 0.24);
+          haptics.playMagneticDetent(1, gp, 0.46);
         }
 
         // 5. Launch Execution:
-        // When position is confirmed: [A] (Button 0), Right Trigger [RT] (Button 7), or [RB] (Button 5)
-        const btnLaunch =
-          (this.p1PositionConfirmed && !!gp.buttons[0]?.pressed) ||
-          rawRt > 0.35 ||
-          !!gp.buttons[5]?.pressed;
+        // Require all launch buttons to be released once after round start/unpause to prevent accidental firing
+        const anyLaunchTriggerHeld =
+          !!gp.buttons[0]?.pressed || rawRt > 0.25 || !!gp.buttons[5]?.pressed;
+        if (!this.p1LaunchButtonsCleared) {
+          if (!anyLaunchTriggerHeld) {
+            this.p1LaunchButtonsCleared = true;
+          }
+        } else {
+          // When position is confirmed: [A] (Button 0), Right Trigger [RT] (Button 7), or [RB] (Button 5)
+          const btnLaunch =
+            (this.p1PositionConfirmed && !!gp.buttons[0]?.pressed) ||
+            rawRt > 0.35 ||
+            !!gp.buttons[5]?.pressed;
 
-        if (btnLaunch) {
-          this.p1GpLaunchHeld = true;
-          hasAimInput = true;
-        } else if (this.p1GpLaunchHeld) {
-          requestLaunch = true;
-          this.p1GpLaunchHeld = false;
-          haptics.playLaunch(1, gp, aimPower);
+          if (btnLaunch) {
+            this.p1GpLaunchHeld = true;
+            hasAimInput = true;
+            haptics.updateAimChargeTension(1, gp, aimPower, performance.now());
+          } else if (this.p1GpLaunchHeld) {
+            requestLaunch = true;
+            this.p1GpLaunchHeld = false;
+          }
         }
       } else {
         // --- IN-FLIGHT MANEUVER & LT+RIGHT-STICK SPEED CONTROL ---
@@ -400,6 +637,31 @@ export class PvPInputManager {
 
   // --- PLAYER 2 ACTION STATE (Strictly Controller Only - Right Screen) ---
   public getP2Action(cometPos: Vector2D, cometState: string, frameDt?: number): PlayerActionState {
+    if (cometState === "locked" || cometState === "goal_reached" || cometState === "crashed" || cometState === "out_of_bounds") {
+      this.p2GpLaunchHeld = false;
+      const gp = this.getGamepadForPlayer(2);
+      if (gp) {
+        const restartPressed = !!gp.buttons[3]?.pressed;
+        const menuPressed = !!gp.buttons[9]?.pressed;
+        const briefingPressed = !!gp.buttons[8]?.pressed;
+        if (restartPressed && !this.prevP2RestartBtn) {
+          if ((cometState === "crashed" || cometState === "out_of_bounds") && this.onPlayerRelaunch) {
+            this.onPlayerRelaunch(2);
+          }
+        } else if (menuPressed && !this.prevP2MenuBtn && this.onMenuRequest) {
+          this.onMenuRequest();
+        } else if (briefingPressed && !this.prevP2BriefingBtn && this.onBriefingRequest) {
+          this.onBriefingRequest();
+        }
+        this.prevP2RestartBtn = restartPressed;
+        this.prevP2MenuBtn = menuPressed;
+        this.prevP2BriefingBtn = briefingPressed;
+        this.prevP2RetryBtn = !!gp.buttons[2]?.pressed;
+        this.prevP2AdvanceBtn = !!gp.buttons[0]?.pressed;
+      }
+      return this.getIdleAction(2);
+    }
+
     const dt = typeof frameDt === "number" && frameDt > 0 ? frameDt : this.getDeltaTime();
     const isAiming = cometState === "aiming";
     let aimVector: Vector2D = {
@@ -425,12 +687,24 @@ export class PvPInputManager {
 
     const gp = this.getGamepadForPlayer(2);
     if (gp) {
-      // 0. Quick match restart shortcut
-      const restartPressed = !!(gp.buttons[3]?.pressed || gp.buttons[8]?.pressed);
-      if (restartPressed && !this.prevP2RestartBtn && this.onRestartRequest) {
-        this.onRestartRequest();
+      // 0. Controller HUD shortcuts: [Y] Relaunch own comet while flying (3), [Start] Setup (9), [Back] Recon (8)
+      const restartPressed = !!gp.buttons[3]?.pressed;
+      const menuPressed = !!gp.buttons[9]?.pressed;
+      const briefingPressed = !!gp.buttons[8]?.pressed;
+      if (restartPressed && !this.prevP2RestartBtn) {
+        if (cometState === "flying" && this.onPlayerRelaunch) {
+          this.onPlayerRelaunch(2);
+        }
+      } else if (menuPressed && !this.prevP2MenuBtn && this.onMenuRequest) {
+        this.onMenuRequest();
+      } else if (briefingPressed && !this.prevP2BriefingBtn && this.onBriefingRequest) {
+        this.onBriefingRequest();
       }
       this.prevP2RestartBtn = restartPressed;
+      this.prevP2MenuBtn = menuPressed;
+      this.prevP2BriefingBtn = briefingPressed;
+      this.prevP2RetryBtn = !!gp.buttons[2]?.pressed;
+      this.prevP2AdvanceBtn = !!gp.buttons[0]?.pressed;
 
       // Sticks
       rawLx = gp.axes[0] || 0;
@@ -532,27 +806,36 @@ export class PvPInputManager {
         aimPower = Math.max(0.05, Math.min(1.0, this.p2AimPower));
         speedPercent = Math.round(aimPower * 100);
 
-        // Hall-effect magnetic detent micro-tick on every 10% launch speed notch
-        const notch2 = Math.floor(speedPercent / 10);
+        // Hall-effect magnetic detent micro-tick on every 5% launch speed notch
+        const notch2 = Math.floor(speedPercent / 5);
         if (notch2 !== this.p2LastSpeedNotch) {
           this.p2LastSpeedNotch = notch2;
-          haptics.playMagneticDetent(2, gp, 0.24);
+          haptics.playMagneticDetent(2, gp, 0.46);
         }
 
         // 5. Launch Execution:
-        // When position is confirmed: [A] (Button 0), Right Trigger [RT] (Button 7), or [RB] (Button 5)
-        const btnLaunch =
-          (this.p2PositionConfirmed && !!gp.buttons[0]?.pressed) ||
-          rawRt > 0.35 ||
-          !!gp.buttons[5]?.pressed;
+        // Require all launch buttons to be released once after round start/unpause to prevent accidental firing
+        const anyLaunchTriggerHeld =
+          !!gp.buttons[0]?.pressed || rawRt > 0.25 || !!gp.buttons[5]?.pressed;
+        if (!this.p2LaunchButtonsCleared) {
+          if (!anyLaunchTriggerHeld) {
+            this.p2LaunchButtonsCleared = true;
+          }
+        } else {
+          // When position is confirmed: [A] (Button 0), Right Trigger [RT] (Button 7), or [RB] (Button 5)
+          const btnLaunch =
+            (this.p2PositionConfirmed && !!gp.buttons[0]?.pressed) ||
+            rawRt > 0.35 ||
+            !!gp.buttons[5]?.pressed;
 
-        if (btnLaunch) {
-          this.p2GpLaunchHeld = true;
-          hasAimInput = true;
-        } else if (this.p2GpLaunchHeld) {
-          requestLaunch = true;
-          this.p2GpLaunchHeld = false;
-          haptics.playLaunch(2, gp, aimPower);
+          if (btnLaunch) {
+            this.p2GpLaunchHeld = true;
+            hasAimInput = true;
+            haptics.updateAimChargeTension(2, gp, aimPower, performance.now());
+          } else if (this.p2GpLaunchHeld) {
+            requestLaunch = true;
+            this.p2GpLaunchHeld = false;
+          }
         }
       } else {
         // --- IN-FLIGHT MANEUVER & LT+RIGHT-STICK SPEED CONTROL ---

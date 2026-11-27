@@ -69,7 +69,12 @@ interface PvPCanvasProps {
   onP2StateChange: (state: PlayerTelemetryData) => void;
   onRoundEnd: (winner: RoundWinner, details: string) => void;
   onRestartRequest: () => void;
+  onRetryRequest?: () => void;
+  onMenuRequest?: () => void;
+  onBriefingRequest?: () => void;
   isPaused: boolean;
+  isRoundOver?: boolean;
+  roundWinner?: RoundWinner;
   onTimerUpdate?: (secondsLeft: number) => void;
   roundTimerSeconds?: number;
   // Backward compatibility
@@ -106,30 +111,47 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   onP2StateChange,
   onRoundEnd,
   onRestartRequest,
+  onRetryRequest,
+  onMenuRequest,
+  onBriefingRequest,
   isPaused,
+  isRoundOver = false,
+  roundWinner = null,
   onTimerUpdate,
   roundTimerSeconds = 60,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Dynamic window dimensions + DPR for razor-sharp split-screen rendering
+  // Deterministic initial dimensions to avoid Next.js SSR/hydration mismatch on <canvas>
   const [dimensions, setDimensions] = useState<{ width: number; height: number; dpr: number }>({
-    width: typeof window !== "undefined" ? window.innerWidth : 1200,
-    height: typeof window !== "undefined" ? window.innerHeight : 700,
-    dpr: typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1,
+    width: 1200,
+    height: 700,
+    dpr: 1,
   });
 
   useEffect(() => {
     const handleResize = () => {
-      setDimensions({
-        width: window.innerWidth,
-        height: window.innerHeight,
-        dpr: Math.min(window.devicePixelRatio || 1, 2),
-      });
+      const canvas = canvasRef.current;
+      const cssW = Math.max(1, Math.round(canvas?.clientWidth || window.innerWidth));
+      const cssH = Math.max(1, Math.round(canvas?.clientHeight || window.innerHeight));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      setDimensions((prev) =>
+        prev.width === cssW && prev.height === cssH && prev.dpr === dpr
+          ? prev
+          : { width: cssW, height: cssH, dpr }
+      );
     };
     handleResize();
     window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && canvasRef.current) {
+      ro = new ResizeObserver(handleResize);
+      ro.observe(canvasRef.current);
+    }
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      ro?.disconnect();
+    };
   }, []);
 
   // Separate comet entities for Player 1 and Player 2
@@ -237,6 +259,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   const p2ShakeRef = useRef<number>(0);
   const p1HullStressRef = useRef<HullStressTelemetry>({ ...ZERO_HULL });
   const p2HullStressRef = useRef<HullStressTelemetry>({ ...ZERO_HULL });
+  const p1LastAlignedGatesRef = useRef<number>(0);
+  const p2LastAlignedGatesRef = useRef<number>(0);
 
   const inputManagerRef = useRef<PvPInputManager | null>(null);
   const animFrameRef = useRef<number | null>(null);
@@ -247,12 +271,13 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const roundResolvedRef = useRef<boolean>(false);
 
-  // 60-second round timer
+  // 60-second strict stage timer & mid-stage crash respawn timers
   const roundTimerRef = useRef<number>(roundTimerSeconds);
-  const roundStartedRef = useRef<boolean>(false);
   const lastReportedTimerSecRef = useRef<number>(Math.ceil(roundTimerSeconds));
+  const p1RespawnTimerRef = useRef<number>(0);
+  const p2RespawnTimerRef = useRef<number>(0);
 
-  // Update input manager configuration
+  // Update input manager configuration & live callbacks (never stale)
   useEffect(() => {
     if (inputManagerRef.current) {
       inputManagerRef.current.p1GamepadIndex = p1GamepadIndex;
@@ -260,8 +285,21 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       inputManagerRef.current.singleControllerMode = singleControllerMode;
       inputManagerRef.current.splitX = dimensions.width / 2;
       inputManagerRef.current.setConfig(loadControllerConfig());
+      inputManagerRef.current.onRestartRequest = onRestartRequest;
+      inputManagerRef.current.onRetryRequest = onRetryRequest;
+      inputManagerRef.current.onMenuRequest = onMenuRequest;
+      inputManagerRef.current.onBriefingRequest = onBriefingRequest;
     }
-  }, [p1GamepadIndex, p2GamepadIndex, singleControllerMode, dimensions.width]);
+  }, [
+    p1GamepadIndex,
+    p2GamepadIndex,
+    singleControllerMode,
+    dimensions.width,
+    onRestartRequest,
+    onRetryRequest,
+    onMenuRequest,
+    onBriefingRequest,
+  ]);
 
   const getImage = (src: string): HTMLImageElement | null => {
     let img = imageCacheRef.current.get(src);
@@ -311,12 +349,15 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   useEffect(() => {
     if (!inputManagerRef.current) {
       inputManagerRef.current = new PvPInputManager();
-      inputManagerRef.current.p1GamepadIndex = p1GamepadIndex;
-      inputManagerRef.current.p2GamepadIndex = p2GamepadIndex;
-      inputManagerRef.current.singleControllerMode = singleControllerMode;
-      inputManagerRef.current.splitX = dimensions.width / 2;
-      inputManagerRef.current.onRestartRequest = onRestartRequest;
     }
+    inputManagerRef.current.p1GamepadIndex = p1GamepadIndex;
+    inputManagerRef.current.p2GamepadIndex = p2GamepadIndex;
+    inputManagerRef.current.singleControllerMode = singleControllerMode;
+    inputManagerRef.current.splitX = dimensions.width / 2;
+    inputManagerRef.current.onRestartRequest = onRestartRequest;
+    inputManagerRef.current.onRetryRequest = onRetryRequest;
+    inputManagerRef.current.onMenuRequest = onMenuRequest;
+    inputManagerRef.current.onBriefingRequest = onBriefingRequest;
 
     let isRunning = true;
 
@@ -343,10 +384,141 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       const p2Pulses = p2PulsesRef.current;
       const input = inputManagerRef.current!;
 
-      const p1Action = input.getP1Action(p1.pos, p1.state, dt);
-      const p2Action = input.getP2Action(p2.pos, p2.state, dt);
+      const lockComet = (
+        comet: CometEntity,
+        playerIndex: 1 | 2,
+        hullRef: React.MutableRefObject<HullStressTelemetry>
+      ) => {
+        if (comet.state === "aiming" || comet.state === "flying") {
+          comet.state = "locked";
+          comet.vel = { x: 0, y: 0 };
+          comet.outOfBoundsTimer = 0;
+        }
+        hullRef.current = { ...ZERO_HULL };
+        input.lockPlayer(playerIndex);
+      };
 
-      if (!isPaused) {
+      const respawnPlayerComet = (playerIndex: 1 | 2) => {
+        if (roundResolvedRef.current || isRoundOver || roundTimerRef.current <= 0) return;
+        const isP1 = playerIndex === 1;
+        const comet = isP1 ? p1 : p2;
+        const checkpoints = isP1 ? p1Checkpoints : p2Checkpoints;
+        const fuelPods = isP1 ? p1FuelCheckpoints : p2FuelCheckpoints;
+        const notices = isP1 ? p1Notices : p2Notices;
+        const offsetX = isP1 ? 0 : 600;
+
+        comet.pos = { x: arena.startPos.x + offsetX, y: arena.startPos.y };
+        comet.vel = { x: 0, y: 0 };
+        comet.fuel = arena.initialFuel;
+        comet.maxFuel = arena.initialFuel;
+        comet.state = "aiming";
+        comet.flightTime = 0;
+        comet.trail = [];
+        comet.portalCooldown = 0;
+        comet.boosterCooldowns = {};
+        comet.slingshotCooldowns = {};
+        comet.outOfBoundsTimer = 0;
+        comet.crashReason = undefined;
+
+        for (const cp of checkpoints) {
+          cp.completed = false;
+          cp.completedTime = undefined;
+          cp.currentOrbitTime = 0;
+        }
+        for (const fp of fuelPods) {
+          fp.collected = false;
+          fp.collectedTime = undefined;
+        }
+
+        if (isP1) {
+          p1CrashSoundPlayedRef.current = false;
+          p1LastOobSecRef.current = 99;
+          p1RespawnTimerRef.current = 0;
+          p1HullStressRef.current = { ...ZERO_HULL };
+        } else {
+          p2CrashSoundPlayedRef.current = false;
+          p2LastOobSecRef.current = 99;
+          p2RespawnTimerRef.current = 0;
+          p2HullStressRef.current = { ...ZERO_HULL };
+        }
+
+        input.resetPlayerForRespawn(playerIndex);
+        spawnNotice(notices, comet.pos, "RELAUNCH READY", isP1 ? "#ffffff" : "#e9d5ff");
+      };
+
+      input.onPlayerRelaunch = (playerIndex: 1 | 2) => {
+        respawnPlayerComet(playerIndex);
+      };
+
+      const roundLocked = roundResolvedRef.current || isRoundOver;
+      let p1Action = input.getIdleAction(1);
+      let p2Action = input.getIdleAction(2);
+
+      if (isPaused) {
+        input.syncPausedState();
+      } else if (roundLocked) {
+        // Round already won / resolved: strictly freeze & lock out both comets so neither can trigger or fly
+        roundResolvedRef.current = true;
+        lockComet(p1, 1, p1HullStressRef);
+        lockComet(p2, 2, p2HullStressRef);
+        input.pollRoundOverNavigation(roundWinner === "failed");
+
+        const shakeDecay = Math.exp(-11 * dt);
+        p1ShakeRef.current = p1ShakeRef.current > 0.08 ? p1ShakeRef.current * shakeDecay : 0;
+        p2ShakeRef.current = p2ShakeRef.current > 0.08 ? p2ShakeRef.current * shakeDecay : 0;
+        updateSparks(p1, dt);
+        updateSparks(p2, dt);
+        updateNotices(p1Notices, dt);
+        updateNotices(p2Notices, dt);
+        updatePulses(p1Pulses, dt);
+        updatePulses(p2Pulses, dt);
+
+        const p1CompletedCount = p1Checkpoints.filter((c) => c.completed).length;
+        const p2CompletedCount = p2Checkpoints.filter((c) => c.completed).length;
+        const activeP1Cp = p1Checkpoints.find((c) => !c.completed);
+        const activeP2Cp = p2Checkpoints.find((c) => !c.completed);
+
+        onP1StateChange({
+          fuel: Math.round(p1.fuel),
+          maxFuel: p1.maxFuel,
+          velocity: 0,
+          status:
+            p1.state === "goal_reached"
+              ? "ORBIT_CLEAR"
+              : p1.state === "locked"
+              ? "LOCKED"
+              : p1.state === "out_of_bounds"
+              ? "SIGNAL_LOST"
+              : "IMPACT",
+          checkpointsCompleted: p1CompletedCount,
+          totalCheckpoints: p1Checkpoints.length,
+          activeCheckpointName: activeP1Cp?.name || "ALL GATES CLEAR",
+          outOfBoundsRemaining: null,
+          fuelFlash: false,
+        });
+
+        onP2StateChange({
+          fuel: Math.round(p2.fuel),
+          maxFuel: p2.maxFuel,
+          velocity: 0,
+          status:
+            p2.state === "goal_reached"
+              ? "ORBIT_CLEAR"
+              : p2.state === "locked"
+              ? "LOCKED"
+              : p2.state === "out_of_bounds"
+              ? "SIGNAL_LOST"
+              : "IMPACT",
+          checkpointsCompleted: p2CompletedCount,
+          totalCheckpoints: p2Checkpoints.length,
+          activeCheckpointName: activeP2Cp?.name || "ALL GATES CLEAR",
+          outOfBoundsRemaining: null,
+          fuelFlash: false,
+        });
+      } else {
+        p1Action = input.getP1Action(p1.pos, p1.state, dt);
+        p2Action = input.getP2Action(p2.pos, p2.state, dt);
+
         // Update orbiting bodies & pulsar beam rotations
         updateCelestialBodies(p1Bodies, dt);
         updateCelestialBodies(p2Bodies, dt);
@@ -420,34 +592,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           return thrust;
         };
 
-        // --- PLAYER 1 PHYSICS STEP ---
-        const lz = arena.launchZone || { minX: 54, maxX: 142, minY: 548, maxY: 636 };
-        if (p1.state === "aiming") {
-          // Dynamic (X, Y) Coordinate Positioning via D-Pad strictly within Bounded Launch Area
-          if (p1Action.posDelta.x !== 0 || p1Action.posDelta.y !== 0) {
-            p1.pos.x = Math.max(
-              lz.minX + 8,
-              Math.min(lz.maxX - 8, p1.pos.x + p1Action.posDelta.x)
-            );
-            p1.pos.y = Math.max(
-              lz.minY + 8,
-              Math.min(lz.maxY - 8, p1.pos.y + p1Action.posDelta.y)
-            );
-          }
-
-          if (p1Action.requestLaunch && p1Action.aimPower > 0.02) {
-            const launchSpeed = p1Action.aimPower * 420 + 80;
-            p1.vel = {
-              x: p1Action.aimVector.x * launchSpeed,
-              y: p1Action.aimVector.y * launchSpeed,
-            };
-            p1.state = "flying";
-            p1ShakeRef.current = Math.max(p1ShakeRef.current, 2.4 + p1Action.aimPower * 2.2);
-            audio.playLaunchSound(p1Action.aimPower);
-          }
-          p1HullStressRef.current = { ...ZERO_HULL };
-        }
-
+        // --- PHASE 1: FLYING PHYSICS & MARKER EVALUATION (BEFORE ALLOWING ANY NEW LAUNCHES) ---
         if (p1.state === "flying") {
           const thrust1 = computeMidFlightThrust(p1, p1Action, "#ffffff");
 
@@ -460,7 +605,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
               spawnPulse(p1Pulses, transit.exitPos, transit.exitBody.radius, transit.exitBody.radius * 4.2, "#e9d5ff", "exit");
               spawnNotice(p1Notices, transit.exitPos, "WORMHOLE +12 FUEL", "#e9d5ff");
               p1FuelFlashUntilRef.current = currentTime + 900;
-              p1ShakeRef.current = Math.max(p1ShakeRef.current, 5.8);
+              p1ShakeRef.current = Math.max(p1ShakeRef.current, 6.8);
               audio.playWormholeSound();
               haptics.playWormholeTransit(1, inputManagerRef.current?.getGamepadForPlayer(1));
             },
@@ -474,14 +619,14 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
                 "#e9d5ff"
               );
               if (addedFuel > 0) p1FuelFlashUntilRef.current = currentTime + 900;
-              p1ShakeRef.current = Math.max(p1ShakeRef.current, 5.2);
+              p1ShakeRef.current = Math.max(p1ShakeRef.current, 6.2);
               audio.playPenroseSlingshotSound();
               haptics.playPenroseSlingshot(1, inputManagerRef.current?.getGamepadForPlayer(1));
             },
             onBoosterHit: (body) => {
               emitRadialBurst(p1, body.pos, "#c084fc", 12);
               spawnNotice(p1Notices, body.pos, "ION SLIPSTREAM", "#e9d5ff");
-              p1ShakeRef.current = Math.max(p1ShakeRef.current, 3.2);
+              p1ShakeRef.current = Math.max(p1ShakeRef.current, 4.0);
               haptics.playIonBooster(1, inputManagerRef.current?.getGamepadForPlayer(1));
             },
           });
@@ -497,9 +642,11 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
               {
                 hull: p1Hull,
                 maneuverMag: Math.hypot(p1Action.maneuverVector.x, p1Action.maneuverVector.y),
+                maneuverX: p1Action.maneuverVector.x,
                 speedThrottle: p1Action.speedThrottle,
                 speedShiftActive: p1Action.speedShiftActive,
                 ltPull: p1Action.rawLt,
+                hasFuel: p1.fuel > 0,
                 isOob: p1.outOfBoundsTimer > 0,
                 oobUrgency: Math.min(1, p1.outOfBoundsTimer / Math.max(0.1, p1.maxOutOfBoundsTime)),
               },
@@ -530,9 +677,13 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           const p1CurrentState = p1.state as string;
           if ((p1CurrentState === "crashed" || p1CurrentState === "out_of_bounds") && !p1CrashSoundPlayedRef.current) {
             p1CrashSoundPlayedRef.current = true;
-            p1ShakeRef.current = Math.max(p1ShakeRef.current, 9.5);
+            p1ShakeRef.current = Math.max(p1ShakeRef.current, 12.5);
             audio.playCrashSound();
-            haptics.playCrashImpact(1, inputManagerRef.current?.getGamepadForPlayer(1));
+            if (p1CurrentState === "out_of_bounds") {
+              haptics.playLevelFailed(1, inputManagerRef.current?.getGamepadForPlayer(1));
+            } else {
+              haptics.playCrashImpact(1, inputManagerRef.current?.getGamepadForPlayer(1));
+            }
           }
 
           if (p1CurrentState === "flying") {
@@ -577,33 +728,6 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           p1HullStressRef.current = { ...ZERO_HULL };
         }
 
-        // --- PLAYER 2 PHYSICS STEP ---
-        if (p2.state === "aiming") {
-          // Dynamic (X, Y) Coordinate Positioning via D-Pad strictly within Bounded Launch Area
-          if (p2Action.posDelta.x !== 0 || p2Action.posDelta.y !== 0) {
-            p2.pos.x = Math.max(
-              lz.minX + 600 + 8,
-              Math.min(lz.maxX + 600 - 8, p2.pos.x + p2Action.posDelta.x)
-            );
-            p2.pos.y = Math.max(
-              lz.minY + 8,
-              Math.min(lz.maxY - 8, p2.pos.y + p2Action.posDelta.y)
-            );
-          }
-
-          if (p2Action.requestLaunch && p2Action.aimPower > 0.02) {
-            const launchSpeed = p2Action.aimPower * 420 + 80;
-            p2.vel = {
-              x: p2Action.aimVector.x * launchSpeed,
-              y: p2Action.aimVector.y * launchSpeed,
-            };
-            p2.state = "flying";
-            p2ShakeRef.current = Math.max(p2ShakeRef.current, 2.4 + p2Action.aimPower * 2.2);
-            audio.playLaunchSound(p2Action.aimPower);
-          }
-          p2HullStressRef.current = { ...ZERO_HULL };
-        }
-
         if (p2.state === "flying") {
           const thrust2 = computeMidFlightThrust(p2, p2Action, "#c084fc");
 
@@ -623,7 +747,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
               spawnPulse(p2Pulses, transit.exitPos, transit.exitBody.radius, transit.exitBody.radius * 4.2, "#e9d5ff", "exit");
               spawnNotice(p2Notices, transit.exitPos, "WORMHOLE +12 FUEL", "#e9d5ff");
               p2FuelFlashUntilRef.current = currentTime + 900;
-              p2ShakeRef.current = Math.max(p2ShakeRef.current, 5.8);
+              p2ShakeRef.current = Math.max(p2ShakeRef.current, 6.8);
               audio.playWormholeSound();
               haptics.playWormholeTransit(2, inputManagerRef.current?.getGamepadForPlayer(2));
             },
@@ -637,14 +761,14 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
                 "#e9d5ff"
               );
               if (addedFuel > 0) p2FuelFlashUntilRef.current = currentTime + 900;
-              p2ShakeRef.current = Math.max(p2ShakeRef.current, 5.2);
+              p2ShakeRef.current = Math.max(p2ShakeRef.current, 6.2);
               audio.playPenroseSlingshotSound();
               haptics.playPenroseSlingshot(2, inputManagerRef.current?.getGamepadForPlayer(2));
             },
             onBoosterHit: (body) => {
               emitRadialBurst(p2, body.pos, "#c084fc", 12);
               spawnNotice(p2Notices, body.pos, "ION SLIPSTREAM", "#e9d5ff");
-              p2ShakeRef.current = Math.max(p2ShakeRef.current, 3.2);
+              p2ShakeRef.current = Math.max(p2ShakeRef.current, 4.0);
               haptics.playIonBooster(2, inputManagerRef.current?.getGamepadForPlayer(2));
             },
           });
@@ -660,9 +784,11 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
               {
                 hull: p2Hull,
                 maneuverMag: Math.hypot(p2Action.maneuverVector.x, p2Action.maneuverVector.y),
+                maneuverX: p2Action.maneuverVector.x,
                 speedThrottle: p2Action.speedThrottle,
                 speedShiftActive: p2Action.speedShiftActive,
                 ltPull: p2Action.rawLt,
+                hasFuel: p2.fuel > 0,
                 isOob: p2.outOfBoundsTimer > 0,
                 oobUrgency: Math.min(1, p2.outOfBoundsTimer / Math.max(0.1, p2.maxOutOfBoundsTime)),
               },
@@ -692,9 +818,13 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           const p2CurrentState = p2.state as string;
           if ((p2CurrentState === "crashed" || p2CurrentState === "out_of_bounds") && !p2CrashSoundPlayedRef.current) {
             p2CrashSoundPlayedRef.current = true;
-            p2ShakeRef.current = Math.max(p2ShakeRef.current, 9.5);
+            p2ShakeRef.current = Math.max(p2ShakeRef.current, 12.5);
             audio.playCrashSound();
-            haptics.playCrashImpact(2, inputManagerRef.current?.getGamepadForPlayer(2));
+            if (p2CurrentState === "out_of_bounds") {
+              haptics.playLevelFailed(2, inputManagerRef.current?.getGamepadForPlayer(2));
+            } else {
+              haptics.playCrashImpact(2, inputManagerRef.current?.getGamepadForPlayer(2));
+            }
           }
 
           if (p2CurrentState === "flying") {
@@ -738,17 +868,99 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           p2HullStressRef.current = { ...ZERO_HULL };
         }
 
+        // --- PHASE 2: IMMEDIATE OPPONENT LOCKOUT ON FULL MARKER COMPLETION ---
+        const gp1Now = inputManagerRef.current?.getGamepadForPlayer(1);
+        const gp2Now = inputManagerRef.current?.getGamepadForPlayer(2);
+        if (!roundResolvedRef.current) {
+          if (p1.state === "goal_reached" && p2.state === "goal_reached") {
+            roundResolvedRef.current = true;
+            input.lockPlayer(1);
+            input.lockPlayer(2);
+            onRoundEnd("draw", "SYNCHRONOUS ORBIT! ROUND DRAW");
+          } else if (p1.state === "goal_reached") {
+            roundResolvedRef.current = true;
+            // Immediately freeze & lock Player 2 so they CANNOT trigger or fly their comet
+            lockComet(p2, 2, p2HullStressRef);
+            input.lockPlayer(1);
+            p2Action = input.getIdleAction(2);
+            haptics.playLevelFailed(2, gp2Now);
+            onRoundEnd("p1", "PLAYER 1 CLEARED ALL MARKERS FIRST!");
+          } else if (p2.state === "goal_reached") {
+            roundResolvedRef.current = true;
+            // Immediately freeze & lock Player 1 so they CANNOT trigger or fly their comet
+            lockComet(p1, 1, p1HullStressRef);
+            input.lockPlayer(2);
+            p1Action = input.getIdleAction(1);
+            haptics.playLevelFailed(1, gp1Now);
+            onRoundEnd("p2", "PLAYER 2 CLEARED ALL MARKERS FIRST!");
+          }
+        }
+
+        // --- PHASE 3: AIMING & LAUNCH (STRICTLY BLOCKED ONCE ROUND IS RESOLVED) ---
+        const lz = arena.launchZone || { minX: 54, maxX: 142, minY: 548, maxY: 636 };
+        if (!roundResolvedRef.current) {
+          if (p1.state === "aiming") {
+            // Dynamic (X, Y) Coordinate Positioning via D-Pad strictly within Bounded Launch Area
+            if (p1Action.posDelta.x !== 0 || p1Action.posDelta.y !== 0) {
+              p1.pos.x = Math.max(
+                lz.minX + 8,
+                Math.min(lz.maxX - 8, p1.pos.x + p1Action.posDelta.x)
+              );
+              p1.pos.y = Math.max(
+                lz.minY + 8,
+                Math.min(lz.maxY - 8, p1.pos.y + p1Action.posDelta.y)
+              );
+            }
+
+            if (p1Action.requestLaunch && p1Action.aimPower > 0.02) {
+              const launchSpeed = p1Action.aimPower * 420 + 80;
+              p1.vel = {
+                x: p1Action.aimVector.x * launchSpeed,
+                y: p1Action.aimVector.y * launchSpeed,
+              };
+              p1.state = "flying";
+              p1ShakeRef.current = Math.max(p1ShakeRef.current, 4.2 + p1Action.aimPower * 3.8);
+              audio.playLaunchSound(p1Action.aimPower);
+              haptics.playLaunch(1, inputManagerRef.current?.getGamepadForPlayer(1), p1Action.aimPower);
+            }
+            p1HullStressRef.current = { ...ZERO_HULL };
+          }
+
+          if (p2.state === "aiming") {
+            // Dynamic (X, Y) Coordinate Positioning via D-Pad strictly within Bounded Launch Area
+            if (p2Action.posDelta.x !== 0 || p2Action.posDelta.y !== 0) {
+              p2.pos.x = Math.max(
+                lz.minX + 600 + 8,
+                Math.min(lz.maxX + 600 - 8, p2.pos.x + p2Action.posDelta.x)
+              );
+              p2.pos.y = Math.max(
+                lz.minY + 8,
+                Math.min(lz.maxY - 8, p2.pos.y + p2Action.posDelta.y)
+              );
+            }
+
+            if (p2Action.requestLaunch && p2Action.aimPower > 0.02) {
+              const launchSpeed = p2Action.aimPower * 420 + 80;
+              p2.vel = {
+                x: p2Action.aimVector.x * launchSpeed,
+                y: p2Action.aimVector.y * launchSpeed,
+              };
+              p2.state = "flying";
+              p2ShakeRef.current = Math.max(p2ShakeRef.current, 4.2 + p2Action.aimPower * 3.8);
+              audio.playLaunchSound(p2Action.aimPower);
+              haptics.playLaunch(2, inputManagerRef.current?.getGamepadForPlayer(2), p2Action.aimPower);
+            }
+            p2HullStressRef.current = { ...ZERO_HULL };
+          }
+        }
+
         // Smooth exponential decay of independent sector micro-shakes
         const shakeDecay = Math.exp(-11 * dt);
         p1ShakeRef.current = p1ShakeRef.current > 0.08 ? p1ShakeRef.current * shakeDecay : 0;
         p2ShakeRef.current = p2ShakeRef.current > 0.08 ? p2ShakeRef.current * shakeDecay : 0;
 
-        // --- 60-SECOND SESSION TIMER ---
-        if (!roundStartedRef.current && (p1.state === "flying" || p2.state === "flying")) {
-          roundStartedRef.current = true;
-        }
-
-        if (roundStartedRef.current && !roundResolvedRef.current && roundTimerRef.current > 0) {
+        // --- STRICT 60-SECOND STAGE CLOCK (STARTS IMMEDIATELY WHEN STAGE IS ACTIVE) ---
+        if (!roundResolvedRef.current && roundTimerRef.current > 0) {
           roundTimerRef.current = Math.max(0, roundTimerRef.current - dt);
           const displaySec = Math.ceil(roundTimerRef.current);
           if (displaySec !== lastReportedTimerSecRef.current) {
@@ -756,13 +968,15 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
             onTimerUpdate?.(displaySec);
             if (displaySec > 0 && displaySec <= 5) {
               audio.playCountdownBeep(false);
+              haptics.playTimerUrgencyTick(1, inputManagerRef.current?.getGamepadForPlayer(1), displaySec);
+              haptics.playTimerUrgencyTick(2, inputManagerRef.current?.getGamepadForPlayer(2), displaySec);
             } else if (displaySec === 0) {
               audio.playCountdownBeep(true);
             }
           }
         }
 
-        // --- ROUND ARBITRATION ---
+        // --- PHASE 4: MID-STAGE AUTO-RESPAWN ON CRASH & STRICT 1-MINUTE TIMEOUT ARBITRATION ---
         const p1CompletedCount = p1Checkpoints.filter((c) => c.completed).length;
         const p2CompletedCount = p2Checkpoints.filter((c) => c.completed).length;
 
@@ -771,68 +985,52 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
           const p2State = p2.state as string;
           const p1Failed = p1State === "crashed" || p1State === "out_of_bounds";
           const p2Failed = p2State === "crashed" || p2State === "out_of_bounds";
-          const timeExpired = roundStartedRef.current && roundTimerRef.current <= 0;
+          const timeExpired = roundTimerRef.current <= 0;
+          const gp1 = gp1Now;
+          const gp2 = gp2Now;
 
-          if (p1State === "goal_reached" && p2State === "goal_reached") {
+          if (timeExpired) {
+            // 1-minute stage clock expired with no full marker completion: lock both comets, 0 points, advance stage
             roundResolvedRef.current = true;
-            onRoundEnd("draw", "SYNCHRONOUS ORBIT! ROUND DRAW");
-          } else if (p1State === "goal_reached") {
-            roundResolvedRef.current = true;
-            onRoundEnd("p1", "PLAYER 1 CLEARED ALL CHECKPOINTS FIRST!");
-          } else if (p2State === "goal_reached") {
-            roundResolvedRef.current = true;
-            onRoundEnd("p2", "PLAYER 2 CLEARED ALL CHECKPOINTS FIRST!");
-          } else if (singleControllerMode) {
+            lockComet(p1, 1, p1HullStressRef);
+            lockComet(p2, 2, p2HullStressRef);
+            haptics.playLevelFailed(1, gp1);
+            haptics.playLevelFailed(2, gp2);
+            onRoundEnd("draw", "TIME UP (1:00) — NO STAGE COMPLETION");
+          } else {
+            // Still time left in the 1-minute stage: automatically respawn crashed/OOB comets so pilots can retry!
             if (p1Failed) {
-              roundResolvedRef.current = true;
-              const reason =
-                p1State === "out_of_bounds"
-                  ? "SIGNAL LOST — OUT OF SECTOR BOUNDS (3.0s EXPIRED)"
-                  : (p1.crashReason || "COMET DESTROYED").toUpperCase();
-              onRoundEnd("failed", reason);
-            } else if (timeExpired) {
-              roundResolvedRef.current = true;
-              onRoundEnd(
-                "failed",
-                `TIME EXPIRED! CLEARED ${p1CompletedCount}/${p1Checkpoints.length} GATES`
-              );
+              if (p1RespawnTimerRef.current <= 0) {
+                p1RespawnTimerRef.current = 0.65;
+                spawnNotice(
+                  p1Notices,
+                  p1.pos,
+                  p1State === "out_of_bounds" ? "OOB — RELAUNCHING" : "IMPACT — RELAUNCHING",
+                  "#e9d5ff"
+                );
+              } else {
+                p1RespawnTimerRef.current -= dt;
+                if (p1RespawnTimerRef.current <= 0) {
+                  respawnPlayerComet(1);
+                }
+              }
             }
-          } else if (p1Failed && p2Failed) {
-            roundResolvedRef.current = true;
-            if (p1CompletedCount > p2CompletedCount) {
-              onRoundEnd(
-                "p1",
-                `BOTH LOST! P1 LEADS ${p1CompletedCount}–${p2CompletedCount} ON CHECKPOINTS`
-              );
-            } else if (p2CompletedCount > p1CompletedCount) {
-              onRoundEnd(
-                "p2",
-                `BOTH LOST! P2 LEADS ${p2CompletedCount}–${p1CompletedCount} ON CHECKPOINTS`
-              );
-            } else {
-              onRoundEnd("draw", "MUTUAL LOSS! TIED ON CHECKPOINTS — DRAW");
-            }
-          } else if (timeExpired) {
-            roundResolvedRef.current = true;
-            if (p1CompletedCount > p2CompletedCount) {
-              onRoundEnd(
-                "p1",
-                `TIME! P1 CLEARED ${p1CompletedCount} GATES VS P2'S ${p2CompletedCount}`
-              );
-            } else if (p2CompletedCount > p1CompletedCount) {
-              onRoundEnd(
-                "p2",
-                `TIME! P2 CLEARED ${p2CompletedCount} GATES VS P1'S ${p1CompletedCount}`
-              );
-            } else if (p1Failed && !p2Failed) {
-              onRoundEnd("p2", "TIME! TIED ON GATES — P2 SURVIVED");
-            } else if (p2Failed && !p1Failed) {
-              onRoundEnd("p1", "TIME! TIED ON GATES — P1 SURVIVED");
-            } else {
-              onRoundEnd(
-                "draw",
-                `TIME! BOTH PILOTS CLEARED ${p1CompletedCount} GATE${p1CompletedCount === 1 ? "" : "S"} — DRAW`
-              );
+
+            if (p2Failed && !singleControllerMode) {
+              if (p2RespawnTimerRef.current <= 0) {
+                p2RespawnTimerRef.current = 0.65;
+                spawnNotice(
+                  p2Notices,
+                  p2.pos,
+                  p2State === "out_of_bounds" ? "OOB — RELAUNCHING" : "IMPACT — RELAUNCHING",
+                  "#e9d5ff"
+                );
+              } else {
+                p2RespawnTimerRef.current -= dt;
+                if (p2RespawnTimerRef.current <= 0) {
+                  respawnPlayerComet(2);
+                }
+              }
             }
           }
         }
@@ -866,6 +1064,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
                 : "FLYING"
               : p1.state === "goal_reached"
               ? "ORBIT_CLEAR"
+              : p1.state === "locked"
+              ? "LOCKED"
               : p1.state === "out_of_bounds"
               ? "SIGNAL_LOST"
               : "IMPACT",
@@ -891,6 +1091,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
                 : "FLYING"
               : p2.state === "goal_reached"
               ? "ORBIT_CLEAR"
+              : p2.state === "locked"
+              ? "LOCKED"
               : p2.state === "out_of_bounds"
               ? "SIGNAL_LOST"
               : "IMPACT",
@@ -909,11 +1111,24 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
         updatePulses(p2Pulses, dt);
       }
 
+      // Sync canvas backing buffer directly to actual CSS size * live DPR (prevents SSR/DPI zoom offset)
+      const cssW = Math.max(1, Math.round(canvas.clientWidth || dimensions.width));
+      const cssH = Math.max(1, Math.round(canvas.clientHeight || dimensions.height));
+      const liveDpr =
+        typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+      const bufW = Math.round(cssW * liveDpr);
+      const bufH = Math.round(cssH * liveDpr);
+      if (canvas.width !== bufW || canvas.height !== bufH) {
+        canvas.width = bufW;
+        canvas.height = bufH;
+      }
+
       // Render edge to edge frame
       renderPvPEdgeToEdge(
         ctx,
-        dimensions.width,
-        dimensions.height,
+        cssW,
+        cssH,
+        liveDpr,
         p1,
         p2,
         p1Bodies,
@@ -948,6 +1163,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
   }, [
     arena,
     isPaused,
+    isRoundOver,
+    roundWinner,
     dimensions.width,
     dimensions.height,
     dimensions.dpr,
@@ -958,6 +1175,9 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     onP2StateChange,
     onRoundEnd,
     onRestartRequest,
+    onRetryRequest,
+    onMenuRequest,
+    onBriefingRequest,
     onTimerUpdate,
   ]);
 
@@ -1250,7 +1470,14 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     );
 
     // 2. Ethereal Launch Zone Mist Pad
-    renderLaunchZone(ctx, launchZone, comet.state === "aiming", action.positionConfirmed, timeMs);
+    renderLaunchZone(
+      ctx,
+      launchZone,
+      comet.state === "aiming",
+      action.positionConfirmed,
+      timeMs,
+      comet.state === "locked"
+    );
 
     // 3. Real-Space Celestial Bodies (Original /assets/planets/ Textures + Lensing Black Holes)
     renderBodiesList(ctx, bodies, timeMs);
@@ -1275,7 +1502,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       ctx.restore();
     }
 
-    // 7. Stardust Bead Trajectory Preview
+    // 7. Stardust Bead Trajectory Preview (+ Hall-Effect Aim Gate-Lock Feedback)
     renderPlayerTrajectory(
       ctx,
       comet,
@@ -1284,7 +1511,9 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
       arena.gravityConstant,
       action,
       themeColor,
-      timeMs
+      timeMs,
+      checkpoints,
+      themeColor === "#ffffff" ? 1 : 2
     );
 
     // 8. Clean Checkpoint Location Markers (Rendered ABOVE bodies & trajectories, zero circles over them!)
@@ -1306,6 +1535,7 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     ctx: CanvasRenderingContext2D,
     totalW: number,
     totalH: number,
+    dpr: number,
     p1: CometEntity,
     p2: CometEntity,
     p1Bodies: CelestialBody[],
@@ -1323,7 +1553,6 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     timeMs: number
   ) => {
     // 0. HiDPI transform reset so all logical coordinates stay 1:1 with CSS pixels
-    const dpr = dimensions.dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // 1. Pure Pitch-Black Space Backdrop
@@ -2601,7 +2830,9 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     G: number,
     action: any,
     coreColor: string,
-    timeMs: number
+    timeMs: number,
+    checkpoints: GoalEntity[] = [],
+    playerIndex: 1 | 2 = 1
   ) => {
     let trajResult: TrajectoryResult | null = null;
     if (comet.state === "aiming" && action.aimPower > 0.05) {
@@ -2620,6 +2851,27 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
         0.025,
         comet.radius
       );
+
+      // Hall-Effect Magnetic Gate-Lock Feedback: feel crisp detents when gravity arc locks onto Alpha -> Bravo -> Omega!
+      if (trajResult && checkpoints.length > 0 && !isPaused) {
+        let aligned = 0;
+        for (const pt of trajResult.points) {
+          if (aligned >= checkpoints.length) break;
+          const cp = checkpoints[aligned];
+          if (Math.hypot(pt.x - cp.pos.x, pt.y - cp.pos.y) <= cp.radius + comet.radius) {
+            aligned++;
+          }
+        }
+        const ref = playerIndex === 1 ? p1LastAlignedGatesRef : p2LastAlignedGatesRef;
+        if (aligned > ref.current) {
+          haptics.playTrajectoryGateLock(
+            playerIndex,
+            inputManagerRef.current?.getGamepadForPlayer(playerIndex),
+            aligned
+          );
+        }
+        ref.current = aligned;
+      }
     } else if (comet.state === "flying") {
       trajResult = predictTrajectory(
         comet.pos,
@@ -2702,7 +2954,8 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     zone: { minX: number; maxX: number; minY: number; maxY: number },
     isAiming: boolean,
     isConfirmed: boolean,
-    timeMs: number
+    timeMs: number,
+    isRoundLocked: boolean = false
   ) => {
     const w = zone.maxX - zone.minX;
     const h = zone.maxY - zone.minY;
@@ -2748,11 +3001,17 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     ctx.stroke();
 
     ctx.font = "7px monospace";
-    ctx.fillStyle = isConfirmed
+    ctx.fillStyle = isRoundLocked
+      ? "rgba(192, 132, 252, 0.72)"
+      : isConfirmed
       ? "rgba(233, 213, 255, 0.78)"
       : "rgba(255, 255, 255, 0.42)";
     ctx.textAlign = "center";
-    ctx.fillText(isConfirmed ? "LAUNCH · LOCKED" : "LAUNCH", cx, zone.minY - 5);
+    ctx.fillText(
+      isRoundLocked ? "COMET LOCKED" : isConfirmed ? "LAUNCH · LOCKED" : "LAUNCH",
+      cx,
+      zone.minY - 5
+    );
 
     ctx.restore();
   };
@@ -3058,8 +3317,6 @@ export const PvPCanvas: React.FC<PvPCanvasProps> = ({
     <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-black select-none pointer-events-none">
       <canvas
         ref={canvasRef}
-        width={Math.round(dimensions.width * dimensions.dpr)}
-        height={Math.round(dimensions.height * dimensions.dpr)}
         className="w-full h-full block select-none pointer-events-none"
       />
     </div>

@@ -73,7 +73,8 @@ export type CometState =
   | "flying"
   | "crashed"
   | "goal_reached"
-  | "out_of_bounds";
+  | "out_of_bounds"
+  | "locked";
 
 export interface TrailPoint {
   x: number;

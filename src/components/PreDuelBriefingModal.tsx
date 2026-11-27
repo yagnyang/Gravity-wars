@@ -10,7 +10,6 @@ import {
   Flame,
   Orbit,
   Gamepad2,
-  Keyboard,
   Clock,
   ArrowRight,
   Sliders,
@@ -30,6 +29,7 @@ interface PreDuelBriefingModalProps {
   isOpen: boolean;
   arena: PvPArena;
   roundNumber: number;
+  maxStages?: number;
   targetScore: number;
   arenaNumber?: number;
   totalArenas?: number;
@@ -45,6 +45,7 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
   isOpen,
   arena,
   roundNumber,
+  maxStages = 6,
   targetScore,
   arenaNumber = 1,
   totalArenas = 10,
@@ -112,113 +113,113 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
     }
   }, [p1Locked, p2Locked, isOpen, onLaunchMatch, p1GamepadIndex, p2GamepadIndex]);
 
-  // Keyboard shortcut listeners (Space for P1, Enter for P2, Escape to Instant Launch)
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Space") {
-        e.preventDefault();
-        audio.playUiClick();
-        setP1Locked((prev) => !prev);
-      } else if (e.code === "Enter" || e.code === "NumpadEnter") {
-        e.preventDefault();
-        audio.playUiClick();
-        setP2Locked((prev) => !prev);
-      } else if (e.code === "Escape") {
-        e.preventDefault();
-        audio.playUiClick();
-        onLaunchMatch();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onLaunchMatch]);
-
-  // Gamepad button polling for Player Ready Locks (Button A / RT)
+  // Pure Controller-Only Polling for Ready Locks ([A / RT]), Instant Launch ([START]), and Setup ([B])
   useEffect(() => {
     if (!isOpen) return;
 
     let animId: number;
-    let p1Prev = false;
-    let p2Prev = false;
+    // Seed initial held states so buttons held from Controller Setup do not immediately fire
+    let p1PrevReady = true;
+    let p2PrevReady = true;
+    let prevStart = true;
+    let prevBack = true;
+
+    const getAssignedPads = () => {
+      if (typeof navigator === "undefined" || !navigator.getGamepads) {
+        return { gp1: null as Gamepad | null, gp2: null as Gamepad | null };
+      }
+      const gps = navigator.getGamepads();
+      if (singleControllerMode) {
+        const gp1 =
+          p1GamepadIndex >= 0 && p1GamepadIndex < gps.length && gps[p1GamepadIndex]?.connected
+            ? gps[p1GamepadIndex]
+            : gps[0]?.connected
+            ? gps[0]
+            : null;
+        return { gp1, gp2: null };
+      }
+      const gp1 =
+        p1GamepadIndex >= 0 && p1GamepadIndex < gps.length && gps[p1GamepadIndex]?.connected
+          ? gps[p1GamepadIndex]
+          : null;
+      const gp2 =
+        p2GamepadIndex !== null &&
+        p2GamepadIndex !== p1GamepadIndex &&
+        p2GamepadIndex >= 0 &&
+        p2GamepadIndex < gps.length &&
+        gps[p2GamepadIndex]?.connected
+          ? gps[p2GamepadIndex]
+          : null;
+      return { gp1, gp2 };
+    };
 
     const pollGamepads = () => {
-      if (typeof navigator !== "undefined" && navigator.getGamepads) {
-        const gps = navigator.getGamepads();
+      const { gp1, gp2 } = getAssignedPads();
 
-        if (singleControllerMode) {
-          // Single controller solo practice mode:
-          // Player 1 commands Left screen, Player 2 is drone/target
-          const gp = (p1GamepadIndex >= 0 && p1GamepadIndex < gps.length && gps[p1GamepadIndex]?.connected)
-            ? gps[p1GamepadIndex]
-            : gps[0];
-          if (gp) {
-            const p1Btn = !!(
-              gp.buttons[0]?.pressed ||
-              gp.buttons[9]?.pressed ||
-              (gp.buttons[7] && gp.buttons[7].value > 0.4)
-            );
+      const startPressed = !!(gp1?.buttons[9]?.pressed || gp2?.buttons[9]?.pressed);
+      const backPressed = !!(gp1?.buttons[1]?.pressed || gp2?.buttons[1]?.pressed);
 
-            if (p1Btn && !p1Prev) {
-              audio.playUiClick();
-              haptics.playCoordinateLock(1, gp);
-              setP1Locked((prev) => !prev);
-              setP2Locked((prev) => !prev); // Automatically lock P2 in solo mode
-            }
-            p1Prev = p1Btn;
+      if (startPressed && !prevStart) {
+        audio.playUiClick();
+        onLaunchMatch();
+        return;
+      }
+      if (backPressed && !prevBack) {
+        audio.playUiClick();
+        onBackToSetup();
+        return;
+      }
+      prevStart = startPressed;
+      prevBack = backPressed;
+
+      if (singleControllerMode) {
+        if (gp1) {
+          const p1Btn = !!(
+            gp1.buttons[0]?.pressed ||
+            (gp1.buttons[7] && gp1.buttons[7].value > 0.4)
+          );
+          if (p1Btn && !p1PrevReady) {
+            audio.playUiClick();
+            haptics.playCoordinateLock(1, gp1);
+            setP1Locked((prev) => !prev);
+            setP2Locked((prev) => !prev);
           }
-        } else {
-          // Dual Controller Mode with Strict Isolation:
-          const gp1 =
-            p1GamepadIndex >= 0 && p1GamepadIndex < gps.length && gps[p1GamepadIndex]?.connected
-              ? gps[p1GamepadIndex]
-              : null;
-          const gp2 =
-            p2GamepadIndex !== null &&
-            p2GamepadIndex !== p1GamepadIndex &&
-            p2GamepadIndex >= 0 &&
-            p2GamepadIndex < gps.length &&
-            gps[p2GamepadIndex]?.connected
-              ? gps[p2GamepadIndex]
-              : null;
-
-          if (gp1) {
-            const p1Btn = !!(
-              gp1.buttons[0]?.pressed ||
-              gp1.buttons[9]?.pressed ||
-              (gp1.buttons[7] && gp1.buttons[7].value > 0.4)
-            );
-            if (p1Btn && !p1Prev) {
-              audio.playUiClick();
-              haptics.playCoordinateLock(1, gp1);
-              setP1Locked((prev) => !prev);
-            }
-            p1Prev = p1Btn;
+          p1PrevReady = p1Btn;
+        }
+      } else {
+        if (gp1) {
+          const p1Btn = !!(
+            gp1.buttons[0]?.pressed ||
+            (gp1.buttons[7] && gp1.buttons[7].value > 0.4)
+          );
+          if (p1Btn && !p1PrevReady) {
+            audio.playUiClick();
+            haptics.playCoordinateLock(1, gp1);
+            setP1Locked((prev) => !prev);
           }
+          p1PrevReady = p1Btn;
+        }
 
-          if (gp2) {
-            const p2Btn = !!(
-              gp2.buttons[0]?.pressed ||
-              gp2.buttons[9]?.pressed ||
-              (gp2.buttons[7] && gp2.buttons[7].value > 0.4)
-            );
-            if (p2Btn && !p2Prev) {
-              audio.playUiClick();
-              haptics.playCoordinateLock(2, gp2);
-              setP2Locked((prev) => !prev);
-            }
-            p2Prev = p2Btn;
+        if (gp2) {
+          const p2Btn = !!(
+            gp2.buttons[0]?.pressed ||
+            (gp2.buttons[7] && gp2.buttons[7].value > 0.4)
+          );
+          if (p2Btn && !p2PrevReady) {
+            audio.playUiClick();
+            haptics.playCoordinateLock(2, gp2);
+            setP2Locked((prev) => !prev);
           }
+          p2PrevReady = p2Btn;
         }
       }
+
       animId = requestAnimationFrame(pollGamepads);
     };
 
     animId = requestAnimationFrame(pollGamepads);
     return () => cancelAnimationFrame(animId);
-  }, [isOpen, singleControllerMode, p1GamepadIndex, p2GamepadIndex]);
+  }, [isOpen, singleControllerMode, p1GamepadIndex, p2GamepadIndex, onLaunchMatch, onBackToSetup]);
 
   if (!isOpen) return null;
 
@@ -281,7 +282,7 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
               className="alive-btn px-3 py-1.5 rounded-xl border border-white/10 hover:bg-purple-500/10 text-zinc-300 text-xs transition flex items-center gap-1.5 cursor-pointer"
             >
               <Sliders className="w-3.5 h-3.5 text-purple-300" />
-              <span>CONTROLLER SETUP</span>
+              <span>CONTROLLER SETUP [B]</span>
             </button>
           </div>
         </div>
@@ -460,7 +461,7 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
                   <span>MATCH RULES &amp; CONTROLS TUTORIAL</span>
                 </span>
                 <span className="text-[10px] font-mono text-zinc-400">
-                  ROUND {roundNumber} (FIRST TO {targetScore})
+                  STAGE {Math.min(roundNumber, maxStages)}/{maxStages} · FIRST TO {targetScore}
                 </span>
               </div>
 
@@ -481,7 +482,7 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
                 <div className="flex items-start gap-2 text-xs text-zinc-300">
                   <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
                   <span>
-                    <strong className="text-white">60-Second Session Clock:</strong> Starts on first launch. Clear all 3 gates first — or lead on checkpoints when time expires.
+                    <strong className="text-white">1-Minute Stage Limit (Max {maxStages} Stages):</strong> Complete all 3 markers within 1:00 to lock out your opponent &amp; score +1 point (crashes auto-relaunch). First to {targetScore} wins — max {maxStages} stages per session!
                   </span>
                 </div>
                 <div className="flex items-start gap-2 text-xs text-zinc-300">
@@ -526,9 +527,9 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
               </div>
             </div>
 
-            {/* Quick-Skip Hint */}
+            {/* Quick-Skip Hint (Controller-Only) */}
             <div className="text-[10px] text-zinc-400 text-center font-mono">
-              Press [ESC] at any time to launch immediately
+              Press [START] on either controller to launch immediately · [B] Setup
             </div>
           </div>
         </div>
@@ -550,7 +551,7 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
             }`}
           >
             <div className={`w-2.5 h-2.5 rounded-full ${p1Locked ? "bg-black shadow-[0_0_6px_rgba(0,0,0,0.8)]" : "bg-zinc-600"}`} />
-            <span>{p1Locked ? "PLAYER 1 LOCKED IN ✓" : "PLAYER 1: LOCK READY [SPACE / A]"}</span>
+            <span>{p1Locked ? "PLAYER 1 LOCKED IN ✓" : "PLAYER 1: LOCK READY [A / RT]"}</span>
           </button>
 
           {/* SYNCHRONIZED COUNTDOWN OR WAITING BADGE */}
@@ -594,7 +595,7 @@ export const PreDuelBriefingModal: React.FC<PreDuelBriefingModalProps> = ({
             }`}
           >
             <div className={`w-2.5 h-2.5 rounded-full ${p2Locked ? "bg-white shadow-[0_0_6px_rgba(255,255,255,0.85)]" : "bg-purple-500/40"}`} />
-            <span>{p2Locked ? "PLAYER 2 LOCKED IN ✓" : "PLAYER 2: LOCK READY [ENTER / A]"}</span>
+            <span>{p2Locked ? "PLAYER 2 LOCKED IN ✓" : "PLAYER 2: LOCK READY [A / RT]"}</span>
           </button>
         </div>
       </div>

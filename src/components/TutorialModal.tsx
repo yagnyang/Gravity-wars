@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { X, Sparkles, Gamepad2, Compass, ShieldAlert, Zap, Monitor, Sliders } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { X, Sparkles, Gamepad2, Compass, ShieldAlert, Zap, Monitor } from "lucide-react";
 import { audio } from "../game/core/audio";
 
 interface TutorialModalProps {
@@ -9,8 +9,56 @@ interface TutorialModalProps {
   onClose: () => void;
 }
 
+const TABS: Array<"gameplay" | "controls" | "mechanics"> = ["gameplay", "controls", "mechanics"];
+
 export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose }) => {
   const [activeTab, setActiveTab] = useState<"gameplay" | "controls" | "mechanics">("gameplay");
+
+  // Pure controller navigation for Manual: [LB/RB] or D-Pad Left/Right switch tabs, [B]/[A]/[START] closes
+  useEffect(() => {
+    if (!isOpen) return;
+
+    let animId: number;
+    let prevLeft = true;
+    let prevRight = true;
+    let prevClose = true;
+
+    const poll = () => {
+      if (typeof navigator !== "undefined" && navigator.getGamepads) {
+        const gps = navigator.getGamepads();
+        const pads: Gamepad[] = [];
+        for (let i = 0; i < gps.length; i++) {
+          if (gps[i]?.connected) pads.push(gps[i]!);
+        }
+
+        const leftPressed = pads.some((g) => !!(g.buttons[4]?.pressed || g.buttons[14]?.pressed));
+        const rightPressed = pads.some((g) => !!(g.buttons[5]?.pressed || g.buttons[15]?.pressed));
+        const closePressed = pads.some(
+          (g) => !!(g.buttons[1]?.pressed || g.buttons[0]?.pressed || g.buttons[9]?.pressed)
+        );
+
+        if (leftPressed && !prevLeft) {
+          audio.playUiClick();
+          setActiveTab((curr) => TABS[(TABS.indexOf(curr) + TABS.length - 1) % TABS.length]);
+        } else if (rightPressed && !prevRight) {
+          audio.playUiClick();
+          setActiveTab((curr) => TABS[(TABS.indexOf(curr) + 1) % TABS.length]);
+        } else if (closePressed && !prevClose) {
+          audio.playUiClick();
+          onClose();
+          return;
+        }
+
+        prevLeft = leftPressed;
+        prevRight = rightPressed;
+        prevClose = closePressed;
+      }
+      animId = requestAnimationFrame(poll);
+    };
+
+    animId = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(animId);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -126,9 +174,12 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                     <span>Scoring & Victory</span>
                   </div>
                   <p className="text-zinc-400 text-xs leading-normal">
-                    First comet to reach the target beacon scores 1 point. If your opponent
-                    collides, maintain control! First to{" "}
-                    <span className="text-white font-semibold">3 points</span> wins the series.
+                    Each stage has a strict <span className="text-white font-semibold">1-minute</span>{" "}
+                    clock (crashes auto-relaunch). First pilot through all markers locks the
+                    opponent&apos;s comet and scores{" "}
+                    <span className="text-white font-semibold">+1 point</span>. First to{" "}
+                    <span className="text-white font-semibold">3 points</span> (or leader after{" "}
+                    <span className="text-white font-semibold">6 stages</span> max) wins the session.
                   </p>
                 </div>
               </div>
@@ -192,7 +243,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
                       • <span className="text-purple-200">[LT] + Right Stick Down:</span> Decrease Speed (Analog Brake)
                     </li>
                     <li>
-                      • <span className="text-zinc-200">[Y] / [Triangle]:</span> Instant Round Restart
+                      • <span className="text-zinc-200">[Y] / [Triangle]:</span> Relaunch Own Comet (Keeps 1:00 Clock)
                     </li>
                     <li>
                       • <span className="text-zinc-200">[Start] / [Options]:</span> Controller Menu
@@ -256,7 +307,10 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-white/[0.08] bg-black/50 flex justify-end">
+        <div className="px-6 py-4 border-t border-white/[0.08] bg-black/50 flex items-center justify-between gap-3">
+          <span className="text-[10px] font-mono text-zinc-400">
+            [LB / RB] OR D-PAD ◀▶ SWITCH TABS
+          </span>
           <button
             onClick={() => {
               audio.playUiClick();
@@ -265,7 +319,7 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
             onMouseEnter={() => audio.playUiHover()}
             className="alive-btn px-5 py-2 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-xs tracking-wider transition cursor-pointer"
           >
-            DISMISS MANUAL
+            DISMISS MANUAL [B]
           </button>
         </div>
       </div>

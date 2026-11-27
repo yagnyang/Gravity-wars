@@ -6,18 +6,12 @@ import {
   triggerHaptic,
 } from "./controllerConfig";
 
+/**
+ * Pure Controller-Only Single-Player Input Manager.
+ * All keyboard, mouse, and touchpad inputs have been removed.
+ */
 export class InputManager {
-  private mousePos: Vector2D = { x: 0, y: 0 };
-  private isMouseDown: boolean = false;
-  private dragStartPos: Vector2D | null = null;
-  private pendingLaunch: { vector: Vector2D; power: number } | null = null;
-
-  private keysDown: Set<string> = new Set();
-  private prevSpaceKey: boolean = false;
-  private prevRestartKey: boolean = false;
-  private prevPauseKey: boolean = false;
-
-  // Keyboard / Gamepad aiming state (radians: 0 = rightward)
+  // Gamepad aiming state (radians: 0 = rightward)
   private aimAngle: number = 0;
   private aimPower: number = 0.65;
   private isAimingActive: boolean = false;
@@ -25,8 +19,8 @@ export class InputManager {
   // Gamepad state
   public config: ControllerConfig = DEFAULT_CONTROLLER_CONFIG;
   private gpLaunchHeld: boolean = false;
-  private prevGpRestart: boolean = false;
-  private prevGpPause: boolean = false;
+  private prevGpRestart: boolean = true;
+  private prevGpPause: boolean = true;
   private dpadLeftPrev: boolean = false;
   private dpadRightPrev: boolean = false;
   private dpadUpPrev: boolean = false;
@@ -35,71 +29,23 @@ export class InputManager {
 
   constructor() {
     this.config = loadControllerConfig();
-    if (typeof window !== "undefined") {
-      this.attachListeners();
-    }
   }
 
   public setConfig(cfg: ControllerConfig) {
     this.config = cfg;
   }
 
-  private attachListeners() {
-    window.addEventListener("keydown", (e) => {
-      this.keysDown.add(e.code);
-    });
-
-    window.addEventListener("keyup", (e) => {
-      this.keysDown.delete(e.code);
-    });
-  }
-
   private getActiveGamepad(): Gamepad | null {
     if (typeof navigator === "undefined" || !navigator.getGamepads) return null;
     const gps = navigator.getGamepads();
     for (let i = 0; i < gps.length; i++) {
-      if (gps[i] !== null) return gps[i];
+      if (gps[i] && gps[i]!.connected) return gps[i];
     }
     return null;
   }
 
-  public handleMouseDown(
-    worldX: number,
-    worldY: number,
-    cometPos: Vector2D,
-    cometFlying: boolean
-  ) {
-    if (cometFlying) return;
-    this.isMouseDown = true;
-    this.mousePos = { x: worldX, y: worldY };
-    this.dragStartPos = { x: cometPos.x, y: cometPos.y };
-  }
-
-  public handleMouseMove(worldX: number, worldY: number) {
-    this.mousePos = { x: worldX, y: worldY };
-  }
-
-  public handleMouseUp(): boolean {
-    const wasDragging = this.isMouseDown;
-    if (this.isMouseDown && this.dragStartPos) {
-      const dx = this.dragStartPos.x - this.mousePos.x;
-      const dy = this.dragStartPos.y - this.mousePos.y;
-      const pullDist = Math.sqrt(dx * dx + dy * dy);
-
-      // Pulling backward launches forward (slingshot mechanic)
-      if (pullDist > 12) {
-        const aimVector = { x: dx / pullDist, y: dy / pullDist };
-        const aimPower = Math.min(1.0, pullDist / 220);
-        this.pendingLaunch = { vector: aimVector, power: aimPower };
-      }
-    }
-    this.isMouseDown = false;
-    this.dragStartPos = null;
-    return wasDragging;
-  }
-
   public getActionState(
-    cometPos: Vector2D,
+    _cometPos: Vector2D,
     cometState: string
   ): ActionInputState {
     const now = performance.now();
@@ -111,7 +57,7 @@ export class InputManager {
       y: Math.sin(this.aimAngle),
     };
     let aimPower = this.aimPower;
-    let isAiming = false;
+    let isAiming = this.isAimingActive;
     let requestLaunch = false;
     let thrustPrograde = false;
     let thrustRetrograde = false;
@@ -120,68 +66,6 @@ export class InputManager {
     let quickRestart = false;
     let pauseToggle = false;
 
-    // 1. Mouse / Trackpad Drag Slingshot
-    if (this.isMouseDown && this.dragStartPos && cometState === "aiming") {
-      isAiming = true;
-      const dx = this.dragStartPos.x - this.mousePos.x;
-      const dy = this.dragStartPos.y - this.mousePos.y;
-      const pullDist = Math.sqrt(dx * dx + dy * dy);
-
-      if (pullDist > 5) {
-        aimVector = { x: dx / pullDist, y: dy / pullDist };
-        aimPower = Math.min(1.0, pullDist / 220);
-        this.aimAngle = Math.atan2(aimVector.y, aimVector.x);
-        this.aimPower = aimPower;
-        this.isAimingActive = true;
-      }
-    }
-
-    // 2. Consume Mouse Release Launch Trigger
-    if (this.pendingLaunch && cometState === "aiming") {
-      aimVector = this.pendingLaunch.vector;
-      aimPower = this.pendingLaunch.power;
-      isAiming = true;
-      requestLaunch = true;
-      this.pendingLaunch = null;
-    }
-
-    // 3. Laptop Keyboard Slingshot Aiming (WASD / Arrow Keys + Space to Launch)
-    if (cometState === "aiming" && !this.isMouseDown) {
-      let kx = 0;
-      let ky = 0;
-      if (this.keysDown.has("ArrowRight") || this.keysDown.has("KeyD")) kx += 1;
-      if (this.keysDown.has("ArrowLeft") || this.keysDown.has("KeyA")) kx -= 1;
-      if (this.keysDown.has("ArrowUp") || this.keysDown.has("KeyW")) ky -= 1;
-      if (this.keysDown.has("ArrowDown") || this.keysDown.has("KeyS")) ky += 1;
-
-      if (kx !== 0 || ky !== 0) {
-        this.aimAngle = Math.atan2(ky, kx);
-        this.isAimingActive = true;
-      }
-
-      if (this.isAimingActive) {
-        aimVector = {
-          x: Math.cos(this.aimAngle),
-          y: Math.sin(this.aimAngle),
-        };
-        aimPower = this.aimPower;
-        isAiming = true;
-      }
-
-      const spaceDown =
-        this.keysDown.has("Space") || this.keysDown.has("Enter");
-      if (spaceDown && !this.prevSpaceKey) {
-        requestLaunch = true;
-        if (!isAiming) {
-          aimVector = { x: 1, y: 0 };
-          aimPower = 0.65;
-          isAiming = true;
-        }
-      }
-      this.prevSpaceKey = spaceDown;
-    }
-
-    // 4. Gamepad / Controller Integration with Calibrated Sensitivity & Smoothing
     const gp = this.getActiveGamepad();
     if (gp) {
       const rawLx = gp.axes[0] || 0;
@@ -314,42 +198,6 @@ export class InputManager {
       }
       this.prevGpPause = gpPause;
     }
-
-    // 5. In-Flight Flight Controls (Laptop Keyboard)
-    thrustPrograde =
-      thrustPrograde ||
-      (cometState === "flying" &&
-        (this.keysDown.has("KeyW") || this.keysDown.has("ArrowUp")));
-
-    thrustRetrograde =
-      thrustRetrograde ||
-      (cometState === "flying" &&
-        (this.keysDown.has("KeyS") || this.keysDown.has("ArrowDown")));
-
-    thrustPerpLeft =
-      thrustPerpLeft ||
-      (cometState === "flying" &&
-        (this.keysDown.has("KeyA") || this.keysDown.has("ArrowLeft")));
-
-    thrustPerpRight =
-      thrustPerpRight ||
-      (cometState === "flying" &&
-        (this.keysDown.has("KeyD") || this.keysDown.has("ArrowRight")));
-
-    // 6. Quick Restart (R key)
-    const rKeyDown = this.keysDown.has("KeyR");
-    if (rKeyDown && !this.prevRestartKey) {
-      quickRestart = true;
-    }
-    this.prevRestartKey = rKeyDown;
-
-    // 7. Pause / Menu Toggle (Escape or P key)
-    const pauseKeyDown =
-      this.keysDown.has("Escape") || this.keysDown.has("KeyP");
-    if (pauseKeyDown && !this.prevPauseKey) {
-      pauseToggle = true;
-    }
-    this.prevPauseKey = pauseKeyDown;
 
     return {
       aimVector,

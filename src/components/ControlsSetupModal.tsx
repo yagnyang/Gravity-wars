@@ -28,6 +28,7 @@ import { audio } from "../game/core/audio";
 
 interface ControlsSetupModalProps {
   isOpen: boolean;
+  isSuspended?: boolean;
   p1GamepadIndex?: number;
   p2GamepadIndex?: number | null;
   singleControllerMode?: boolean;
@@ -43,6 +44,7 @@ interface ControlsSetupModalProps {
 
 export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
   isOpen,
+  isSuspended = false,
   p1GamepadIndex = 0,
   p2GamepadIndex = null,
   singleControllerMode = true,
@@ -64,10 +66,17 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
 
   // Controller Tuning State
   const [config, setConfig] = useState<ControllerConfig>(() => loadControllerConfig());
+  const [activePreset, setActivePreset] = useState<"precision" | "balanced" | "snappy">("balanced");
 
-  // Input debounces
+  // Input debounces & edge-detection memory (prevents carry-over presses when modal opens)
   const lastBPressTimeRef = useRef<number>(0);
   const lastStartTimeRef = useRef<number>(0);
+  const prevBtnsRef = useRef<
+    Record<
+      number,
+      { a: boolean; b: boolean; x: boolean; y: boolean; lb: boolean; rb: boolean; start: boolean }
+    >
+  >({});
 
   // Sync props when opening
   useEffect(() => {
@@ -152,9 +161,91 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
     [onAssignControllers]
   );
 
-  // Poll for Gamepad B Button (Button 1) and Start / A buttons
+  const handleUpdateConfig = useCallback((updates: Partial<ControllerConfig>) => {
+    const next = saveControllerConfig(updates);
+    setConfig(next);
+  }, []);
+
+  const handleApplyPreset = useCallback(
+    (preset: "precision" | "balanced" | "snappy") => {
+      setActivePreset(preset);
+      if (preset === "precision") {
+        handleUpdateConfig({
+          sensitivity: 0.6,
+          deadzone: 0.22,
+          smoothing: 0.45,
+          powerCurve: 1.8,
+          fineAimDpad: true,
+          precisionBumperMode: true,
+        });
+      } else if (preset === "balanced") {
+        handleUpdateConfig({
+          sensitivity: 0.75,
+          deadzone: 0.18,
+          smoothing: 0.38, // 38 out of 100 for enhanced dampening during initial aiming
+          powerCurve: 1.6,
+          fineAimDpad: true,
+          precisionBumperMode: true,
+        });
+      } else if (preset === "snappy") {
+        handleUpdateConfig({
+          sensitivity: 1.15,
+          deadzone: 0.14,
+          smoothing: 0.2,
+          powerCurve: 1.3,
+          fineAimDpad: true,
+          precisionBumperMode: false,
+        });
+      }
+    },
+    [handleUpdateConfig]
+  );
+
+  const handleManualSwap = useCallback(() => {
+    if (assignedP2Index === null) return;
+    const nextP1 = assignedP2Index;
+    const nextP2 = assignedP1Index;
+    setAssignedP1Index(nextP1);
+    setAssignedP2Index(nextP2);
+    setHasBClaimed(true);
+    audio.playUiClick();
+    if (onAssignControllers) {
+      onAssignControllers(nextP1, nextP2, false);
+    }
+  }, [assignedP1Index, assignedP2Index, onAssignControllers]);
+
+  const handleConfirmAndStart = useCallback(() => {
+    if (gamepadCount === 0) return;
+    audio.playUiClick();
+    if (onAssignControllers) {
+      onAssignControllers(assignedP1Index, assignedP2Index, isSingleMode);
+    }
+    onStartDuel();
+  }, [gamepadCount, assignedP1Index, assignedP2Index, isSingleMode, onAssignControllers, onStartDuel]);
+
+  // Pure Controller-Only Polling for Setup Navigation (Zero Keyboard Listeners)
   useEffect(() => {
-    if (!isOpen || activeTab !== "assign") return;
+    if (!isOpen || isSuspended) return;
+
+    // Seed previous button snapshot on open so held buttons do not immediately re-trigger
+    prevBtnsRef.current = {};
+    if (typeof navigator !== "undefined" && navigator.getGamepads) {
+      const gps = navigator.getGamepads();
+      for (let i = 0; i < gps.length; i++) {
+        const gp = gps[i];
+        if (gp && gp.connected) {
+          prevBtnsRef.current[gp.index] = {
+            a: !!gp.buttons[0]?.pressed,
+            b: !!(gp.buttons[1]?.pressed || (gp.buttons[1] && gp.buttons[1].value > 0.45)),
+            x: !!gp.buttons[2]?.pressed,
+            y: !!gp.buttons[3]?.pressed,
+            lb: !!gp.buttons[4]?.pressed,
+            rb: !!gp.buttons[5]?.pressed,
+            start: !!gp.buttons[9]?.pressed,
+          };
+        }
+      }
+    }
 
     let animId: number;
 
@@ -168,33 +259,83 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
           if (gp && gp.connected) active.push(gp);
         }
 
-        for (const gp of active) {
-          // 1. Instant B-Button (Button index 1) Allocation Check
-          const bPressed = !!(
-            gp.buttons[1]?.pressed ||
-            (gp.buttons[1] && gp.buttons[1].value > 0.45)
-          );
+        if (active.length !== gamepadCount) {
+          refreshGamepads();
+        }
 
-          if (bPressed && now - lastBPressTimeRef.current > 420) {
-            lastBPressTimeRef.current = now;
-            applyBAllocation(gp.index, active);
+        for (const gp of active) {
+          const prev = prevBtnsRef.current[gp.index] || {
+            a: true,
+            b: true,
+            x: true,
+            y: true,
+            lb: true,
+            rb: true,
+            start: true,
+          };
+
+          const a = !!gp.buttons[0]?.pressed;
+          const b = !!(gp.buttons[1]?.pressed || (gp.buttons[1] && gp.buttons[1].value > 0.45));
+          const x = !!gp.buttons[2]?.pressed;
+          const y = !!gp.buttons[3]?.pressed;
+          const lb = !!gp.buttons[4]?.pressed;
+          const rb = !!gp.buttons[5]?.pressed;
+          const start = !!gp.buttons[9]?.pressed;
+
+          prevBtnsRef.current[gp.index] = { a, b, x, y, lb, rb, start };
+
+          // Tab switching: [LB] / [RB]
+          if ((lb && !prev.lb) || (rb && !prev.rb)) {
+            audio.playUiClick();
+            setActiveTab((t) => (t === "assign" ? "config" : "assign"));
             break;
           }
 
-          // 2. Launch Duel with Button [A] (0) or [Start] (9) if already allocated
-          const launchPressed = !!(
-            gp.buttons[0]?.pressed ||
-            gp.buttons[9]?.pressed
-          );
-
-          if (launchPressed && now - lastStartTimeRef.current > 600) {
-            lastStartTimeRef.current = now;
+          // Guide/Tutorial: [Y]
+          if (y && !prev.y) {
             audio.playUiClick();
-            if (onAssignControllers) {
-              onAssignControllers(assignedP1Index, assignedP2Index, isSingleMode);
+            onOpenTutorial();
+            break;
+          }
+
+          if (activeTab === "assign") {
+            // 1. Instant B-Button Allocation Check
+            if (b && !prev.b && now - lastBPressTimeRef.current > 350) {
+              lastBPressTimeRef.current = now;
+              applyBAllocation(gp.index, active);
+              break;
             }
-            onStartDuel();
-            return;
+
+            // 2. Swap Left/Right sides: [X] (when 2+ controllers connected)
+            if (x && !prev.x && active.length >= 2) {
+              handleManualSwap();
+              break;
+            }
+
+            // 3. Confirm & Enter Duel: [A] or [Start] (strictly requires at least 1 connected controller)
+            if (((a && !prev.a) || (start && !prev.start)) && active.length > 0 && now - lastStartTimeRef.current > 450) {
+              lastStartTimeRef.current = now;
+              audio.playUiClick();
+              if (onAssignControllers) {
+                onAssignControllers(assignedP1Index, assignedP2Index, isSingleMode);
+              }
+              onStartDuel();
+              return;
+            }
+          } else {
+            // Calibration tab: [B] returns to Allocation, [X] cycles presets
+            if (b && !prev.b) {
+              audio.playUiClick();
+              setActiveTab("assign");
+              break;
+            }
+            if (x && !prev.x) {
+              audio.playUiClick();
+              const order: Array<"precision" | "balanced" | "snappy"> = ["precision", "balanced", "snappy"];
+              const nextPreset = order[(order.indexOf(activePreset) + 1) % order.length];
+              handleApplyPreset(nextPreset);
+              break;
+            }
           }
         }
       }
@@ -204,88 +345,23 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
 
     animId = requestAnimationFrame(pollGamepads);
     return () => cancelAnimationFrame(animId);
-  }, [isOpen, activeTab, applyBAllocation, assignedP1Index, assignedP2Index, isSingleMode, onAssignControllers, onStartDuel]);
-
-  // Keyboard shortcut listener (B to allocate, Enter / Space to start)
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "b" || e.key === "B") {
-        e.preventDefault();
-        const pads = PvPInputManager.getConnectedGamepads();
-        const firstIdx = pads[0]?.index ?? 0;
-        applyBAllocation(firstIdx, pads);
-      } else if (e.key === "Enter" || e.code === "Space") {
-        e.preventDefault();
-        audio.playUiClick();
-        if (onAssignControllers) {
-          onAssignControllers(assignedP1Index, assignedP2Index, isSingleMode);
-        }
-        onStartDuel();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, applyBAllocation, assignedP1Index, assignedP2Index, isSingleMode, onAssignControllers, onStartDuel]);
-
-  const handleUpdateConfig = (updates: Partial<ControllerConfig>) => {
-    const next = saveControllerConfig(updates);
-    setConfig(next);
-  };
-
-  const handleApplyPreset = (preset: "precision" | "balanced" | "snappy") => {
-    if (preset === "precision") {
-      handleUpdateConfig({
-        sensitivity: 0.6,
-        deadzone: 0.22,
-        smoothing: 0.45,
-        powerCurve: 1.8,
-        fineAimDpad: true,
-        precisionBumperMode: true,
-      });
-    } else if (preset === "balanced") {
-      handleUpdateConfig({
-        sensitivity: 0.75,
-        deadzone: 0.18,
-        smoothing: 0.38, // 38 out of 100 for enhanced dampening during initial aiming
-        powerCurve: 1.6,
-        fineAimDpad: true,
-        precisionBumperMode: true,
-      });
-    } else if (preset === "snappy") {
-      handleUpdateConfig({
-        sensitivity: 1.15,
-        deadzone: 0.14,
-        smoothing: 0.20,
-        powerCurve: 1.3,
-        fineAimDpad: true,
-        precisionBumperMode: false,
-      });
-    }
-  };
-
-  const handleManualSwap = () => {
-    if (assignedP2Index === null) return;
-    const nextP1 = assignedP2Index;
-    const nextP2 = assignedP1Index;
-    setAssignedP1Index(nextP1);
-    setAssignedP2Index(nextP2);
-    setHasBClaimed(true);
-    audio.playUiClick();
-    if (onAssignControllers) {
-      onAssignControllers(nextP1, nextP2, false);
-    }
-  };
-
-  const handleConfirmAndStart = () => {
-    audio.playUiClick();
-    if (onAssignControllers) {
-      onAssignControllers(assignedP1Index, assignedP2Index, isSingleMode);
-    }
-    onStartDuel();
-  };
+  }, [
+    isOpen,
+    isSuspended,
+    activeTab,
+    activePreset,
+    gamepadCount,
+    refreshGamepads,
+    applyBAllocation,
+    handleManualSwap,
+    handleApplyPreset,
+    assignedP1Index,
+    assignedP2Index,
+    isSingleMode,
+    onAssignControllers,
+    onStartDuel,
+    onOpenTutorial,
+  ]);
 
   if (!isOpen) return null;
 
@@ -327,7 +403,7 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
                 }`}
               >
                 <Gamepad2 className="w-3.5 h-3.5" />
-                <span>ALLOCATION</span>
+                <span>ALLOCATION [LB]</span>
               </button>
               <button
                 onClick={() => setActiveTab("config")}
@@ -338,7 +414,7 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
                 }`}
               >
                 <Sliders className="w-3.5 h-3.5" />
-                <span>CALIBRATION</span>
+                <span>CALIBRATION [RB]</span>
               </button>
             </div>
 
@@ -347,7 +423,7 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
               className="alive-btn px-3 py-1.5 rounded-xl border border-white/10 hover:bg-purple-500/10 text-zinc-300 text-xs transition flex items-center gap-1.5 cursor-pointer"
             >
               <HelpCircle className="w-3.5 h-3.5 text-purple-300" />
-              <span className="hidden sm:inline">GUIDE</span>
+              <span className="hidden sm:inline">GUIDE [Y]</span>
             </button>
           </div>
         </div>
@@ -363,16 +439,16 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
                     B
                   </div>
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h2 className="text-base sm:text-lg font-bold tracking-tight text-white uppercase">
                         PRESS [B] TO CLAIM LEFT SCREEN (PLAYER 1)
                       </h2>
                       <span className="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-400/25 text-[10px] font-mono text-purple-200">
-                        XBOX B • PS CIRCLE • KEYBOARD B
+                        XBOX B • PS CIRCLE · CONTROLLER-ONLY
                       </span>
                     </div>
                     <p className="text-xs text-zinc-300 mt-1 max-w-xl">
-                      Whichever controller presses <strong className="text-white font-semibold">[B]</strong> immediately claims the <strong className="text-white">Left Screen (P1)</strong>. The remaining controller is automatically assigned to the <strong className="text-purple-300">Right Screen (P2)</strong>.
+                      Whichever physical controller presses <strong className="text-white font-semibold">[B]</strong> immediately claims the <strong className="text-white">Left Screen (P1)</strong>. The remaining controller is automatically assigned to the <strong className="text-purple-300">Right Screen (P2)</strong>.
                     </p>
                   </div>
                 </div>
@@ -382,23 +458,28 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
                     <button
                       onClick={handleManualSwap}
                       className="alive-btn px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-purple-500/15 border border-white/15 text-xs text-zinc-200 transition flex items-center gap-1.5 cursor-pointer"
-                      title="Swap Left and Right Controllers"
+                      title="Swap Left and Right Controllers [X]"
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5 text-purple-300" />
-                      <span>SWAP SIDES</span>
+                      <span>SWAP SIDES [X]</span>
                     </button>
                   )}
-                  <button
-                    onClick={() => {
-                      const pads = PvPInputManager.getConnectedGamepads();
-                      const firstIdx = pads[0]?.index ?? 0;
-                      applyBAllocation(firstIdx, pads);
-                    }}
-                    className="alive-btn px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/35 text-xs font-medium text-white transition flex items-center gap-1.5 cursor-pointer"
+                  <div
+                    className={`px-3 py-2 rounded-xl border text-xs font-mono flex items-center gap-1.5 ${
+                      gamepadCount > 0
+                        ? "bg-purple-500/20 border-purple-400/35 text-white"
+                        : "bg-amber-500/10 border-amber-400/35 text-amber-200 animate-pulse"
+                    }`}
                   >
                     <Radio className="w-3.5 h-3.5 text-purple-200" />
-                    <span>TRIGGER [B] NOW</span>
-                  </button>
+                    <span>
+                      {gamepadCount >= 2
+                        ? `${gamepadCount} CONTROLLERS LINKED`
+                        : gamepadCount === 1
+                        ? "1 CONTROLLER LINKED"
+                        : "CONNECT & PRESS ANY BUTTON"}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -452,7 +533,7 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
                 </div>
 
                 <div className="text-[11px] text-zinc-400 leading-relaxed">
-                  Analog stick aims Left comet. D-Pad fine tunes. Press <strong className="text-white">[A]</strong> to launch.
+                  D-Pad positions, <strong className="text-white">[A]</strong> locks coordinates, Right Stick aims 360°, Left Stick adjusts speed, <strong className="text-white">[RT]/[A]</strong> launches.
                 </div>
               </div>
 
@@ -518,16 +599,29 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
               <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
                 <ShieldCheck className="w-4 h-4 text-purple-300" />
-                <span>Simultaneous Dual Hardware Threading Verified</span>
+                <span>
+                  {gamepadCount > 0
+                    ? "Controller-Only Lock Active · Simultaneous Hardware Threading Verified"
+                    : "Controller-Only Lock: Connect a gamepad and press any button to unlock"}
+                </span>
               </div>
 
               <div className="flex items-center gap-3 w-full sm:w-auto">
                 <button
                   onClick={handleConfirmAndStart}
-                  className="alive-btn w-full sm:w-auto px-8 py-3 rounded-xl bg-white hover:bg-purple-100 text-black font-bold text-xs tracking-wider transition-all duration-200 active:scale-95 shadow-[0_0_32px_rgba(168,85,247,0.35)] flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={gamepadCount === 0}
+                  className={`alive-btn w-full sm:w-auto px-8 py-3 rounded-xl font-bold text-xs tracking-wider transition-all duration-200 flex items-center justify-center gap-2 ${
+                    gamepadCount > 0
+                      ? "bg-white hover:bg-purple-100 text-black active:scale-95 shadow-[0_0_32px_rgba(168,85,247,0.35)] cursor-pointer"
+                      : "bg-zinc-900 border border-white/10 text-zinc-500 cursor-not-allowed"
+                  }`}
                 >
-                  <Swords className="w-4 h-4 text-black" />
-                  <span>CONFIRM & ENTER DUEL [PRESS A / START]</span>
+                  <Swords className={`w-4 h-4 ${gamepadCount > 0 ? "text-black" : "text-zinc-500"}`} />
+                  <span>
+                    {gamepadCount > 0
+                      ? "CONFIRM & ENTER DUEL [PRESS A / START]"
+                      : "CONNECT CONTROLLER TO CONTINUE"}
+                  </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -549,7 +643,7 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
               <div className="lg:col-span-7 space-y-4">
                 <div className="flex items-center justify-between pb-3 border-b border-white/[0.06]">
                   <span className="text-xs font-semibold text-zinc-300 tracking-wider">
-                    CALIBRATION PRESETS
+                    CALIBRATION PRESETS [X TO CYCLE]
                   </span>
                   <div className="flex gap-1.5">
                     <button
@@ -695,7 +789,7 @@ export const ControlsSetupModal: React.FC<ControlsSetupModalProps> = ({
                 onClick={() => setActiveTab("assign")}
                 className="alive-btn px-6 py-2 rounded-xl bg-white text-black font-semibold text-xs tracking-wider transition hover:bg-purple-100 cursor-pointer"
               >
-                RETURN TO ALLOCATION
+                RETURN TO ALLOCATION [B]
               </button>
             </div>
           </div>
